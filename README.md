@@ -30,8 +30,10 @@ cd web && pnpm install && pnpm dev     # http://localhost:5173  (?view=pkin&hour
 
 ## Streaming (web/src/stream.ts)
 
-The city is a quadtree of tiles (`web/public/data/tiles/{1,2,4,8}/x_y.bin`, ~15 MB gzipped in all): 128 × 128 cells
-of 1, 2, 4 or 8 m. The viewer loads the whole map at 8 m up front (0.3 MB), then refines what is in view until a
+The city is a quadtree of tiles (`web/public/data/tiles/{1,2,4,8,16,32}/x_y.bin`): 128 × 128 cells of 1 to 32 m.
+The 16 and 32 m levels are downsampled from the 8 m one when the chunks are merged (`scripts/merge_chunks.py`), so
+Portland zoomed out is ~50 tiles and 1.5 M quads instead of 560 tiles and 16.5 M (fully loaded in under 1 s, not
+13 s; 60 fps instead of ~40 at 2× pixel ratio). The viewer loads the whole map at 32 m up front (0.9 MB), then refines what is in view until a
 cell of the coarser level would span more than ~3 px (`?err=` to experiment), with full 1 m detail around wherever
 you walk or ride. Tiles are meshed in workers; a parent stays on screen until its children are ready, so there are
 no holes; hidden tiles are dropped beyond 150 MB. The traffic simulation runs within ~900 m of the camera.

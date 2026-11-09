@@ -5,7 +5,7 @@ import { makeVoxelMaterial, type VoxelUniforms } from './voxelMaterial';
 
 // The citywide map (scripts/merge_chunks.py: meta.chunks), streamed by distance. city.ts loads every 1 m tile and
 // keeps it, which is ~1,000 tiles for one district and ~45,000 for Portland; here a quadtree over the tile levels
-// (8, 4, 2, 1 m) is refined only where a coarser cell would span more than ERR pixels on screen, in view, over a built
+// (32, 16, 8, 4, 2, 1 m; a district map stops at 8) is refined only where a coarser cell would span more than ERR pixels on screen, in view, over a built
 // chunk. Four children replace their parent only once all four are in (no holes while they load); zooming out, the
 // children cover until the parent is back. Level-1 nodes bring their foliage tiles (trees and grass). Nodes not on
 // screen are freed oldest-first beyond BUDGET.
@@ -19,7 +19,11 @@ export function installLod({ streamer: S, meta, camera, uniforms, focus, qs }: {
   focus: () => THREE.Vector3; qs: URLSearchParams;
 }) {
   const ERR = +(qs.get('err') ?? 3);
-  const N = S.N, levels = S.levels, top = levels[0], fine = levels[levels.length - 1];
+  // the 16 and 32 m levels (scripts/tiles.py: export_coarse) may be held to their own threshold (?errc=), and
+  // ?top= caps the coarsest level used (?top=8: the map as it was before them), for comparing the two
+  const ERRC = +(qs.get('errc') ?? ERR);
+  const N = S.N, levels = S.levels, fine = levels[levels.length - 1];
+  const top = levels.find((s) => s <= +(qs.get('top') ?? levels[0])) ?? levels[0];
   const chunks = meta.chunks ?? [[0, 0, meta.W, meta.D]];
   const folMat = makeVoxelMaterial(uniforms);
   folMat.polygonOffset = true; folMat.polygonOffsetFactor = -1; folMat.polygonOffsetUnits = -2; // grass over bare earth
@@ -91,7 +95,7 @@ export function installLod({ streamer: S, meta, camera, uniforms, focus, qs }: {
 
   const visit = (s: number, tx: number, ty: number, out: TileNode[]) => {
     const inView = frustum.intersectsBox(nodeBox(s, tx, ty));
-    if (s > fine && inView && cellPx(s, tx, ty) > ERR) {
+    if (s > fine && inView && cellPx(s, tx, ty) > (s > 8 ? ERRC : ERR)) {
       const ks = kids(s, tx, ty);
       const ns = ks.map(([q, x, y]) => want(q, x, y, prioOf(q, x, y)));
       if (ns.every(isReady)) { for (const [q, x, y] of ks) visit(q, x, y, out); return; }
