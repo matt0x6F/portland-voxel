@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { N8AOPostPass } from 'n8ao';
-import { BloomEffect, BrightnessContrastEffect, Effect, EffectAttribute, EffectComposer, EffectPass, HueSaturationEffect, RenderPass,
+import { BloomEffect, Effect, EffectAttribute, EffectComposer, EffectPass, HueSaturationEffect, RenderPass,
   SMAAEffect, ToneMappingEffect, ToneMappingMode, VignetteEffect } from 'postprocessing';
 import { clamp } from './util';
 
@@ -38,6 +38,24 @@ class DepthBlur extends Effect {
   }
 }
 
+// A touch of contrast about mid-grey, on the colour as shown (sRGB), not on linear light as postprocessing's
+// BrightnessContrastEffect does it: there, after the tone mapping's toe, anything darker than ~6% linear (the shade
+// under a tree, water in a bridge's shadow) went below 0, and the sRGB encode then took pow() of a negative --
+// undefined: Chrome made something of it, Firefox on Apple's GPUs a NaN, drawn as a black pixel.
+const CONTRAST = `uniform float contrast;
+vec3 toShown(vec3 c) { return mix(1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, c * 12.92, vec3(lessThanEqual(c, vec3(0.0031308)))); }
+vec3 toLinear(vec3 c) { return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, vec3(lessThanEqual(c, vec3(0.04045)))); }
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  vec3 s = toShown(max(inputColor.rgb, 0.0));
+  outputColor = vec4(toLinear(max((s - 0.5) / (1.0 - contrast) + 0.5, 0.0)), inputColor.a);
+}`;
+
+class Contrast extends Effect {
+  constructor(contrast: number) {
+    super('Contrast', CONTRAST, { uniforms: new Map([['contrast', new THREE.Uniform(contrast)]]) });
+  }
+}
+
 export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
   const tone = new ToneMappingEffect({ mode: ToneMappingMode.NEUTRAL });
   const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType, multisampling: 0 });
@@ -53,7 +71,7 @@ export function makePost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   composer.addPass(new EffectPass(camera,
     tone,
     new HueSaturationEffect({ saturation: 0.12 }),
-    new BrightnessContrastEffect({ brightness: 0, contrast: 0.06 }),
+    new Contrast(0.06),
     new VignetteEffect({ offset: 0.3, darkness: 0.45 }),
     new SMAAEffect()));
   // focused on what the camera looks at; the blur fades out towards the street, and eases over the whole map
