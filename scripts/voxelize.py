@@ -1,4 +1,4 @@
-"""Fuse GUGiK 2025 LiDAR (DSM/DTM) + orthophoto + current OSM into a 1 m voxel volume.
+"""Fuse the Oregon Lidar Consortium LiDAR (DSM/DTM) + the 2022 OSIP orthophoto + current OSM into a 1 m voxel volume.
 
 Output (web/public/data/): voxels.vxl (column runs), meta.json (palette, lamps, labels), ground.bin.
 Volume axes: vol[z, row, col]; row grows south, col grows east, z up.
@@ -33,14 +33,9 @@ CHUNKS = Path("data/chunks")
 PALETTE_FILE = CHUNKS / "palette.json"
 CITY_BASE = -8
 
-# CITY=warsaw keeps the upstream curated landmarks; Portland swaps in its own module under the same name, so
-# labels.py and patch.py (which `import landmarks`) see it too
-CITY = os.environ.get("CITY", "portland")
-if CITY == "portland":
-    import landmarks_portland as landmarks
-    sys.modules["landmarks"] = landmarks
-else:
-    import landmarks
+# Portland's curated landmarks, under the name labels.py and patch.py import (`import landmarks`)
+import landmarks_portland as landmarks
+sys.modules["landmarks"] = landmarks
 
 OUT = Path("web/public/data")
 DBG = Path(DEBUG_DIR)  # per AOI / chunk: chunks build side by side
@@ -140,7 +135,7 @@ C = {  # ground & misc palette (MagicaVoxel-like pastel)
     "pole": pal("#3a3e42", M_METAL), "steps": pal("#a8a296"), "hatch": pal("#d9c860", M_MARK),
     "fence": pal("#dfe3e6", M_METAL), "crane": pal("#e7b23c", M_METAL), "crane_d": pal("#3d4249", M_METAL),
     "shelter": pal("#a9c3cf", M_GLASS), "deck": pal("#a7a49d", M_CONCRETE), "parking": pal("#6a6d73"),
-    "track": pal("#b8875a"), "kerb": pal("#cfc7b8"), "granite_d": pal("#55595c"), "woodfloor": pal("#6b5847"), "jet": pal("#dff1f7", 17),
+    "track": pal("#b8875a"), "kerb": pal("#cfc7b8"), "granite_d": pal("#55595c"), "jet": pal("#dff1f7", 17),
     "benchkerb": pal("#dcd9d1", M_CONCRETE),
 }
 PERENNIALS = [pal(c, M_LEAF) for c in ["#8e6fae", "#a690c4", "#6f9a4f", "#8aa27a", "#5f8a49", "#7c9c5a", "#c98fb0"]]
@@ -187,12 +182,12 @@ nd_mean = dsm_mean - dtm
 
 
 def wall_clean(dsm):
-    """The DSM is interpolated across vertical walls: a sample on a tower's edge reads 69, 95, 115 m between a 150 m
-    roof and a 21 m podium (Rondo 1). Taken as the cell's max, each became a 1 m column of partial height glued to
+    """The DSM is interpolated across vertical walls: a sample on a tower's edge reads partway between its roof and the
+    podium below. Taken as the cell's max, each became a 1 m column of partial height glued to
     the facade, ending mid-air (dark streaks down the towers). A sample on a step of 10 m or more (7x7), 3 m or more
     from both levels around it and steep goes to the nearer level."""
-    # the two levels from 3.5 m around: a wall the DSM ramps across in 3-4 samples (Górnośląska 3: 12, 25, 36, 43 m
-    # between a 4 m podium and a 50 m roof) snapped sample by sample to its ramp neighbours stayed a ramp
+    # the two levels from 3.5 m around: a wall the DSM ramps across in 3-4 samples (12, 25, 36, 43 m between a 4 m
+    # podium and a 50 m roof) snapped sample by sample to its ramp neighbours stayed a ramp
     lo = ndimage.minimum_filter(dsm, 7)
     hi = ndimage.maximum_filter(dsm, 7)
     mixed = (hi - lo >= 10) & (dsm - lo >= 3) & (hi - dsm >= 3)
@@ -203,13 +198,13 @@ def wall_clean(dsm):
     for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         steep |= np.abs(pad[1 + dr:1 + dr + dsm.shape[0], 1 + dc:1 + dc + dsm.shape[1]] - dsm) >= 3
     mixed &= steep
-    # below a broad upper level only: spires, lanterns and stepped crowns (All Saints' towers, Hotel Warszawa's crown)
+    # below a broad upper level only: spires, lanterns and stepped crowns (church towers, a tower's stepped top)
     # were cut down to flat boxes; a wall edge has a roof beside it
     # (the upper level must survive a 6.5 m opening: a roof does, a spire's tip or a tower's stepped crown does not)
     mixed &= ndimage.maximum_filter(ndimage.grey_opening(dsm, size=(13, 13)), 7) >= hi - 3
     up = mixed & (dsm - lo >= hi - dsm)
     # a cell (2x2 samples) takes its highest: one sample snapped up pushed the wall out a cell, a sawtooth along every
-    # wall top (Bagno 5). Up only where at least two of the cell's samples go up
+    # wall top. Up only where at least two of the cell's samples go up
     n_up = up.reshape(dsm.shape[0] // 2, 2, dsm.shape[1] // 2, 2).sum((1, 3))
     up &= np.repeat(np.repeat(n_up >= 2, 2, 0), 2, 1)
     out = np.where(mixed, np.where(up, hi, lo), dsm)
@@ -273,10 +268,9 @@ containers, soft, hard = [], [], []
 for oid, typ, t, geom in osm.areas:
     if tunnelish(t) or "building" in t or "building:part" in t:
         continue
-    # central Warsaw's residential blocks are paved courtyards; Portland's landuse=residential is whole neighbourhoods
-    # of houses with yards, so there it claims nothing and the ortho decides (below)
-    paved_landuse = ("commercial", "retail", "residential") if CITY == "warsaw" else ("commercial", "retail")
-    if t.get("place") == "square" or t.get("highway") == "pedestrian" or t.get("landuse") in paved_landuse:
+    # (not landuse=residential: here it is whole neighbourhoods of houses with yards, so it claims nothing and the
+    # ortho decides, below)
+    if t.get("place") == "square" or t.get("highway") == "pedestrian" or t.get("landuse") in ("commercial", "retail"):
         containers.append((geom, C[SURF.get(t.get("surface"), "paving")]))
     if t.get("landuse") in LANDUSE:
         soft.append((geom, C[LANDUSE[t["landuse"]]]))
@@ -298,45 +292,38 @@ burn(gcol, hard)
 parking_mask = np.zeros((D, W), np.uint16)
 burn(parking_mask, [(geom, 1) for geom, _ in hard])
 
-# ortho says grass where OSM is silent (cross-check, only on default paving cells, low & green)
-if CITY == "warsaw":
-    ortho_grass = (gcol == C["paving"]) & (exg > 0.09) & (nd_mean < 0.8)
-    ortho_grass = ndimage.binary_opening(ortho_grass, iterations=1)
-    gcol[ortho_grass] = C["grass"]
-    note("ortho-detected grass cells (OSM silent):", int(ortho_grass.sum()))
-else:
-    # East Portland: ground no OSM area claims is yard, not pavement, unless the ortho says so. On the seam tile
-    # (SE 136th, the 2022 ortho, flown in summer at midday) the low ground was 52% green, 11% deep tree shadow, 2% tan
-    # and 35% neutral grey (roads, driveways, an untagged lot): only that grey is paved -- asphalt when mid-grey (the
-    # lot), light paving when pale (concrete drives, walks). A tree's shadow is whatever it falls on: each shadowed
-    # cell takes the class of the nearest unshadowed ground (a first pass made every shadow lawn: green flecks across
-    # the lot). Roads and tagged lots are burned over all this anyway. 61% of the cells stand under canopy: their
-    # ground (seen past a trimmed crown, or at an angle) is undergrowth, not the paving it defaulted to.
-    # (underscored: this script is one flat namespace, and `lum` is already the ortho's luma for roof colours)
-    _claim = np.zeros((D, W), np.uint16)
-    burn(_claim, [(geom, 1) for geom, _ in containers + soft + hard])
-    _free = _claim == 0
-    _mean = cellcol.sum(-1) / 3
-    _warm = (cellcol[..., 0] - cellcol[..., 2]) / np.maximum(cellcol.sum(-1), 1)
-    _low = nd_mean < 0.8
-    _shade = _low & (_mean < 80) & (exg <= 0.03)
-    _lawn = _low & ~_shade & ((exg > 0.03) | (_warm > 0.06))
-    _paved = _low & ~_shade & ~_lawn
-    _, (_ir, _ic) = ndimage.distance_transform_edt(~(_lawn | _paved), return_indices=True)
-    _lawn |= _shade & _lawn[_ir, _ic]
-    _paved |= _shade & _paved[_ir, _ic]
-    del _ir, _ic
-    _lawn &= _free
-    _lawn = ndimage.binary_opening(_lawn, iterations=1) | (_free & _low & (exg > 0.06))  # specks go, clear green stays
-    _paved &= _free & ~_lawn
-    _dark = _paved & (_mean < 150)
-    _under = _free & ~_low
-    gcol[_lawn] = C["grass"]
-    gcol[_dark] = C["asphalt_l"]
-    gcol[_under] = C["garden"]
-    note("yards from the ortho (OSM silent): lawn", int(_lawn.sum()), "| under canopy or roofs", int(_under.sum()),
-         "| paved: asphalt", int(_dark.sum()), "light", int((_paved & ~_dark).sum()), "| shaded cells", int(_shade.sum()))
-    del _claim, _free, _mean, _warm, _low, _shade, _lawn, _paved, _dark, _under
+# ground no OSM area claims is yard, not pavement, unless the ortho says so. On the seam tile
+# (SE 136th, the 2022 ortho, flown in summer at midday) the low ground was 52% green, 11% deep tree shadow, 2% tan
+# and 35% neutral grey (roads, driveways, an untagged lot): only that grey is paved -- asphalt when mid-grey (the
+# lot), light paving when pale (concrete drives, walks). A tree's shadow is whatever it falls on: each shadowed
+# cell takes the class of the nearest unshadowed ground (a first pass made every shadow lawn: green flecks across
+# the lot). Roads and tagged lots are burned over all this anyway. 61% of the cells stand under canopy: their
+# ground (seen past a trimmed crown, or at an angle) is undergrowth, not the paving it defaulted to.
+# (underscored: this script is one flat namespace, and `lum` is already the ortho's luma for roof colours)
+_claim = np.zeros((D, W), np.uint16)
+burn(_claim, [(geom, 1) for geom, _ in containers + soft + hard])
+_free = _claim == 0
+_mean = cellcol.sum(-1) / 3
+_warm = (cellcol[..., 0] - cellcol[..., 2]) / np.maximum(cellcol.sum(-1), 1)
+_low = nd_mean < 0.8
+_shade = _low & (_mean < 80) & (exg <= 0.03)
+_lawn = _low & ~_shade & ((exg > 0.03) | (_warm > 0.06))
+_paved = _low & ~_shade & ~_lawn
+_, (_ir, _ic) = ndimage.distance_transform_edt(~(_lawn | _paved), return_indices=True)
+_lawn |= _shade & _lawn[_ir, _ic]
+_paved |= _shade & _paved[_ir, _ic]
+del _ir, _ic
+_lawn &= _free
+_lawn = ndimage.binary_opening(_lawn, iterations=1) | (_free & _low & (exg > 0.06))  # specks go, clear green stays
+_paved &= _free & ~_lawn
+_dark = _paved & (_mean < 150)
+_under = _free & ~_low
+gcol[_lawn] = C["grass"]
+gcol[_dark] = C["asphalt_l"]
+gcol[_under] = C["garden"]
+note("yards from the ortho (OSM silent): lawn", int(_lawn.sum()), "| under canopy or roofs", int(_under.sum()),
+     "| paved: asphalt", int(_dark.sum()), "light", int((_paved & ~_dark).sum()), "| shaded cells", int(_shade.sum()))
+del _claim, _free, _mean, _warm, _low, _shade, _lawn, _paved, _dark, _under
 
 HW = {"motorway": 20, "trunk": 14, "primary": 12, "secondary": 10, "tertiary": 8, "unclassified": 6,
       "residential": 6, "living_street": 5, "service": 4, "pedestrian": 5, "footway": 2.5, "path": 2,
@@ -349,9 +336,11 @@ def on_bridge(t):
 
 
 foot_shapes, road_shapes, bridge_shapes = [], [], []  # bridge ways are painted on the deck, not on the river below
+road_ways = []  # (line, half width, polygon) of every road on the ground: the ground under it is levelled (road_level.py)
 bridge_rails = []  # (line, colour) the rails of tracks on bridges, drawn on the deck like those on the ground
 bridge_lines = []  # (line, half width, layer) of every way on a bridge: the deck's height profile is taken along them
-bridge_roads = []  # (line, width) of carriageways on bridges, for the inferred deck lamps
+bridge_roads = []  # (line, width, index in bridge_lines) of carriageways on bridges, for the inferred deck lamps
+bridge_oids = []  # the OSM id of each of bridge_lines (the vehicles on a way take its own deck, not one over it)
 for oid, t, line in osm.lines:
     hw = t.get("highway")
     if hw == "construction":
@@ -371,11 +360,13 @@ for oid, t, line in osm.lines:
         key = SURF.get(t.get("surface"), "asphalt") if (hw in ROADS or base in ROADS) else ("cycle" if hw == "cycleway" else SURF.get(t.get("surface"), "paving"))
         bridge_shapes.append((poly, C[key], int(parse_len(t.get("layer")) or 1)))
         bridge_lines.append((line, w / 2, int(parse_len(t.get("layer")) or 1), C[key]))
+        bridge_oids.append(oid)
         if (hw in ROADS or base in ROADS) and line.length > 60 and t.get("motor_vehicle") not in ("no", "private"):
-            bridge_roads.append((line, w))  # (not the Karowa footbridge, a living_street for service vans only)
+            bridge_roads.append((line, w, len(bridge_lines) - 1))  # (not a footbridge mapped as a living_street for service vans)
         continue
     if hw in ROADS or base in ROADS:
         road_shapes.append((poly, C[SURF.get(t.get("surface"), "asphalt")]))
+        road_ways.append((line, w / 2, poly))
     elif hw == "cycleway":
         foot_shapes.append((poly, C[SURF.get(t.get("surface"), "cycle")] if t.get("surface") not in ("asphalt", None) else C["cycle"]))
     elif hw == "steps":
@@ -414,6 +405,7 @@ for oid, t, line in osm.lines_with("railway"):
     if on_bridge(t):
         bridge_shapes.append((line.buffer(1.4 if tram else 1.9, cap_style="flat"), C["trambed" if tram else "ballast"], int(parse_len(t.get("layer")) or 1)))
         bridge_lines.append((line, 1.4 if tram else 1.9, int(parse_len(t.get("layer")) or 1), C["trambed" if tram else "ballast"]))
+        bridge_oids.append(oid)
         for off in (-0.72, 0.72):
             try:
                 bridge_rails.append((line.offset_curve(off), C["rail"]))
@@ -433,15 +425,11 @@ burn(gcol, rail_beds)
 burn(gcol, rails, all_touched=True)
 
 # water
-# the dark disc in the garden by Kopernik is mapped as natural=water + surface=paving_stones, but it is a wooden
-# floor (zouk evenings are danced on it: web/src/sim/dance.ts): weathered dark wood
-WOOD_FLOOR = {603145360}
-water = [(geom, C["granite_d"] if t.get("fountain") == "splash_pad" else C["woodfloor"] if oid in WOOD_FLOOR
-          else C["water"]) for oid, typ, t, geom in osm.areas
+water = [(geom, C["granite_d"] if t.get("fountain") == "splash_pad" else C["water"]) for oid, typ, t, geom in osm.areas
          if (t.get("amenity") == "fountain" or t.get("natural") == "water" or t.get("water")) and not tunnelish(t)]
 burn(gcol, water)
-# the Vistula (and ponds): one flat surface per water body -- the DTM over water steps in 1 m terraces that show as
-# lines across the river; it drops ~0.3 m across the map, so a single level is truthful
+# the rivers (and ponds): one flat surface per water body -- the DTM over water steps in 1 m terraces that show as
+# lines across the river; the Willamette and the Columbia barely fall across a chunk, so a single level is truthful
 wlab, wn = ndimage.label(gcol == C["water"])
 wsize = np.bincount(wlab.ravel())
 n_flat = 0
@@ -453,9 +441,6 @@ for i_, sl in enumerate(ndimage.find_objects(wlab), 1):
     sub[m_] = int(np.median(sub[m_]))
     n_flat += 1
 note("water bodies flattened:", n_flat)
-from shapely.ops import unary_union as _uu
-_zl = [l for oid, t, l in osm.lines if t.get("name") == "Złota" and t.get("highway") in ("living_street", "pedestrian")]
-zlota_line = _uu(_zl) if _zl else None
 splash_pads = [geom for oid, typ, t, geom in osm.areas if t.get("fountain") == "splash_pad" and not tunnelish(t)]
 
 # zebra crossings + lane markings on asphalt
@@ -571,13 +556,6 @@ for p in parts:
     p["render"] = True
 render = [f for f in feats if f["render"]]
 
-pkin = next((f for f in feats if f["tags"].get("name") == "Pałac Kultury i Nauki"), None)
-
-
-def in_pkin(f):
-    return pkin is not None and pkin["geom"].contains(f["geom"].representative_point())
-
-
 def tag(f, k):
     v = f["tags"].get(k)
     if v is None and f.get("parent") is not None:
@@ -589,7 +567,7 @@ bmask = np.zeros((D, W), bool)
 for f in render:
     bmask[f["rr"], f["cc"]] = True
 
-# feature-level source decision (LiDAR 2025 vs OSM 2026)
+# feature-level source decision (the 2014 LiDAR vs today's OSM)
 top = np.where(bmask, nd_max_b, 0.0).astype(np.float32)
 src_osm = []
 for f in render:
@@ -603,7 +581,7 @@ for f in render:
         rh = parse_len(f["tags"].get("roof:height")) or 0
         pointed = f["tags"].get("roof:shape") in ("pyramidal", "conical", "onion", "spire", "dome") and rh >= 3
         if pointed and len(f["rr"]) >= 9 and p90 > 0.6 * (f["maxh"] - rh):
-            # a tower's pointed roof the LiDAR missed (Salvator's two bell towers: 61 m of tower, a 15 m pyramid): it
+            # a tower's pointed roof the LiDAR missed (a bell tower's pyramid over its belfry): it
             # rises from the eaves to its peak by distance from the part's edge -- not the whole footprint at 76 m
             rr_, cc_ = f["rr"], f["cc"]
             m_ = np.zeros((rr_.max() - rr_.min() + 3, cc_.max() - cc_.min() + 3), bool)
@@ -612,8 +590,8 @@ for f in render:
             roof_ = (f["maxh"] - rh) + rh * (dep - 1) / max(dep.max() - 1, 1)
             top[rr_, cc_] = np.maximum(top[rr_, cc_], roof_)
             src_osm.append((f["id"], tag(f, "name"), round(p90, 1), f["maxh"], "pointed roof"))
-        elif small or p90 < 0.35 * f["maxh"]:  # else: nothing tall there in 2025 -> built after the flight
-            # spire/needle under-sampled by LiDAR, or built after the 2025 flight
+        elif small or p90 < 0.35 * f["maxh"]:  # else: nothing tall there in 2014 -> built after the flight
+            # spire/needle under-sampled by LiDAR, or built after the 2014 flight
             top[f["rr"], f["cc"]] = np.maximum(top[f["rr"], f["cc"]], f["maxh"])
             src_osm.append((f["id"], tag(f, "name"), round(p90, 1), f["maxh"], "spire" if small else "new"))
 for s in src_osm:
@@ -625,7 +603,7 @@ for f in render:
         note("no LiDAR + no height -> levels:", f["id"], tag(f, "name"))
 
 # East Portland: low buildings that the LiDAR reads as 30-50 m "towers" (the Leach ravine). Two causes:
-# - a house under 40-60 m Douglas firs: Warsaw's clipping below cuts canopy off a roof only where the ortho is green,
+# - a house under 40-60 m Douglas firs: the clipping below cuts canopy off a roof only where the ortho is green,
 #   and dark conifer crowns often are not;
 # - a house built after the 2014 flight on land that was forest then: the 2022 ortho shows a roof (not green at all),
 #   the 2014 DSM the trees cleared for it (OSM ids from 2023 on, at SE 130th-136th).
@@ -659,44 +637,43 @@ def house_scale(f):
         (a < 800 and (b in HOUSE_TYPES or low_tag or green > 0.2) and not named)
 
 
-if CITY != "warsaw":
-    n_cut = n_tag = n_roof = n_lvl = n_bad = 0
-    for f in render:
-        if f["part"] or f["area"] >= 3000 or not house_scale(f):
-            continue
-        lv = parse_len(tag(f, "building:levels"))
-        if f["maxh"] is not None and lv and lv < 5 and f["maxh"] > 3.5 * lv + 6:
-            f["maxh"], n_bad = None, n_bad + 1  # the tag measured the trees
-        if (f["maxh"] is not None and f["maxh"] >= 15) or (lv and lv >= 5):
-            continue
-        v = nd_max_b[f["rr"], f["cc"]]
-        p90 = float(np.percentile(v, 90))
-        if p90 <= (f["maxh"] + 6 if f["maxh"] is not None else 3.5 * lv + 8 if lv else
-                   14 if f["area"] < 400 else 22):
-            continue
-        cap = 3.5 * lv + 5 if lv else 12.0  # 1-3 storeys
-        if f["maxh"] is not None:
-            h, n_tag = f["maxh"], n_tag + 1
-        else:
-            roof = exg[f["rr"], f["cc"]] <= 0.03
-            h_roof = float(np.percentile(v[roof], 75)) + 1.0 if roof.sum() >= max(6, 0.2 * len(v)) else None
-            if h_roof is not None and h_roof <= cap:
-                h, n_roof = h_roof, n_roof + 1
-            else:  # canopy over all of it, or the DSM's "roof" is the 2014 forest: storeys and a roof
-                h, n_lvl = 3.2 * (lv or 2) + 1.5, n_lvl + 1
-            f["maxh"] = round(h, 1)
-        top[f["rr"], f["cc"]] = np.minimum(top[f["rr"], f["cc"]], h)
-        n_cut += 1
-    note("low buildings the LiDAR reads too tall (canopy over them, or forest before they were built) cut:", n_cut,
-         "| to OSM height:", n_tag, "roof between branches:", n_roof, "levels:", n_lvl,
-         "| OSM heights dropped as canopy-contaminated:", n_bad)
+n_cut = n_tag = n_roof = n_lvl = n_bad = 0
+for f in render:
+    if f["part"] or f["area"] >= 3000 or not house_scale(f):
+        continue
+    lv = parse_len(tag(f, "building:levels"))
+    if f["maxh"] is not None and lv and lv < 5 and f["maxh"] > 3.5 * lv + 6:
+        f["maxh"], n_bad = None, n_bad + 1  # the tag measured the trees
+    if (f["maxh"] is not None and f["maxh"] >= 15) or (lv and lv >= 5):
+        continue
+    v = nd_max_b[f["rr"], f["cc"]]
+    p90 = float(np.percentile(v, 90))
+    if p90 <= (f["maxh"] + 6 if f["maxh"] is not None else 3.5 * lv + 8 if lv else
+               14 if f["area"] < 400 else 22):
+        continue
+    cap = 3.5 * lv + 5 if lv else 12.0  # 1-3 storeys
+    if f["maxh"] is not None:
+        h, n_tag = f["maxh"], n_tag + 1
+    else:
+        roof = exg[f["rr"], f["cc"]] <= 0.03
+        h_roof = float(np.percentile(v[roof], 75)) + 1.0 if roof.sum() >= max(6, 0.2 * len(v)) else None
+        if h_roof is not None and h_roof <= cap:
+            h, n_roof = h_roof, n_roof + 1
+        else:  # canopy over all of it, or the DSM's "roof" is the 2014 forest: storeys and a roof
+            h, n_lvl = 3.2 * (lv or 2) + 1.5, n_lvl + 1
+        f["maxh"] = round(h, 1)
+    top[f["rr"], f["cc"]] = np.minimum(top[f["rr"], f["cc"]], h)
+    n_cut += 1
+note("low buildings the LiDAR reads too tall (canopy over them, or forest before they were built) cut:", n_cut,
+     "| to OSM height:", n_tag, "roof between branches:", n_roof, "levels:", n_lvl,
+     "| OSM heights dropped as canopy-contaminated:", n_bad)
 
 # tree canopy over low roofs: clip to OSM height
 cell_maxh = np.full((D, W), np.nan, np.float32)
 for f in sorted(render, key=lambda f: f["maxh"] or 0):
     if f["maxh"] is not None:
         cell_maxh[f["rr"], f["cc"]] = np.fmax(cell_maxh[f["rr"], f["cc"]], f["maxh"])
-# a crown that is not green (a copper beech over Jazdów 3/6) is still rough: the DSM's spread over 3 m is ~4 m in a
+# a crown that is not green (a copper beech over a roof) is still rough: the DSM's spread over 3 m is ~4 m in a
 # crown, under 1 m on a roof. Only over a small low house standing among crowns (a ring round it, away from other
 # buildings, tall and green or rough) whose raised cells are mostly rough: a mistagged tower is smooth on top
 _m = ndimage.uniform_filter(dsm, 6)
@@ -719,8 +696,8 @@ note("roof cells under tree canopy clipped:", int(over.sum()), "of them rough, n
 
 # bottoms (overhangs: roofs/carports/stacked parts with no part below)
 bot_rel = np.full((D, W), 1e9, np.float32)
-# outlines drawn only through their parts count too: a part starting at 19 m with no part mapped under it (the WFC
-# tower, InterContinental, a ministry's top floors) stands on its outline's walls, it does not hover over the street
+# outlines drawn only through their parts count too: a part starting at 19 m with no part mapped under it (a tower's
+# upper floors cantilevered over a plaza) stands on its outline's walls, it does not hover over the street
 for f in feats:
     if f["render"] or f.get("has_parts"):
         bot_rel[f["rr"], f["cc"]] = np.minimum(bot_rel[f["rr"], f["cc"]], f["minh"])
@@ -768,7 +745,7 @@ def flatten_roofs(top):
                 top[rr[k], cc[k]] = lm[k]
                 # then the roof's own levels: peaks of its height histogram (1 m bins, 6 % of the roof or 40 cells);
                 # cells within 1.5 m of a level go to it -- 1 m terraces of LiDAR noise between them (lumpy
-                # podium roofs, LIM, Metropolitan) were drawn as steps
+                # podium roofs) were drawn as steps
                 v2 = top[rr, cc]
                 hist = np.bincount(np.clip(np.round(v2).astype(int), 0, 400), minlength=402)
                 lev = [h for h in range(1, 401) if hist[h] >= max(40, 0.06 * len(v2)) and hist[h] >= hist[h - 1] and hist[h] >= hist[h + 1]]
@@ -805,42 +782,8 @@ def flatten_roofs(top):
 flatten_roofs(top)
 
 
-def core_roofs(top):
-    """The Old Town's tiled roofs as the ortho shows them: clean slopes from the street and the courtyard up to a
-    ridge. The 1 m LiDAR made them noisy terraces (every dormer, chimney and sample). Per house in the historic core
-    whose roof is pitched (3 m or more between its eaves and its top): height = eave + slope x distance to the nearest
-    open cell (street or courtyard; through party walls, as a terrace of houses is roofed), fitted to the LiDAR on the
-    cells within 8 m of the open side, capped at the house's ridge (95th percentile)."""
-    core = np.zeros((D, W), bool)
-    core[cells_of(CORE_GEOM)] = True
-    dist = ndimage.distance_transform_edt(bmask)
-    n_h = 0
-    for f in render:
-        rr, cc = f["rr"], f["cc"]
-        if len(rr) < 20 or not core[rr, cc].mean() > 0.5 or (f.get("minh") or 0) > 2:
-            continue
-        v, d = top[rr, cc].astype(float), dist[rr, cc]
-        if np.percentile(v, 95) - np.percentile(v, 10) < 3:
-            continue
-        m = (d <= 8) & (v > 3)
-        if m.sum() < 8:
-            continue
-        for _ in range(3):  # least squares, dropping dormers and chimneys (2 m+ off the slope) each round
-            A = np.c_[np.ones(m.sum()), d[m]]
-            (e, k), *_ = np.linalg.lstsq(A, v[m], rcond=None)
-            m &= np.abs(v - (e + k * d)) < 2
-            if m.sum() < 8:
-                break
-        if not (0.4 <= k <= 2.5) or m.sum() < 8:
-            continue
-        ridge = np.percentile(v, 95)
-        top[rr, cc] = np.minimum(e + k * d, ridge)
-        n_h += 1
-    note("historic core: pitched roofs fitted:", n_h)
 
 
-CORE_GEOM = landmarks.historic_core()
-core_roofs(top)
 topi = np.where(bmask, np.round(top), 0).astype(np.int32)
 boti = np.round(bot_rel).astype(np.int32)
 bmask &= topi >= 2
@@ -848,12 +791,7 @@ bmask &= topi >= 2
 
 # colours/materials per feature
 SACRED = {"church", "cathedral", "chapel", "basilica", "synagogue", "mosque", "temple", "shrine"}
-M_CLASSIC, M_TENEMENT = 20, 22
-CORE = CORE_GEOM
-# the Old Town's plasters where OSM gives no colour (photos of the Rynek and the streets off it: ochre, terracotta,
-# salmon, ivory, cream, an odd sage; the Rynek photos: warm, rarely cool)
-CORE_WALLS = ["#d9a441", "#b55a3f", "#d98f6e", "#efe3c4", "#c98a5a", "#e6d3a3", "#e8c78f", "#b9775a", "#dcb47c",
-              "#9daa87", "#c2866e", "#e9d6b4"]
+M_CLASSIC = 20
 
 
 def wall_style(f):
@@ -863,12 +801,6 @@ def wall_style(f):
         (parse_colour(f["parent"]["tags"].get("building:colour")) if f.get("parent") else None)
     btype = tag(f, "building") or ""
     h = f["maxh"] or float(np.median(top[f["rr"], f["cc"]]))
-    inside_pkin = in_pkin(f)
-    if inside_pkin:
-        # OSM tags the stone #C6AE7F, a khaki; in photos the weathered sandstone is a mid warm grey (median 118,112,104 overcast, 2026)
-        if col is None or col == hex_rgb("#c6ae7f"):
-            col = hex_rgb("#827b72")  # lighter tones read pale cream in sun beside the photos (render 179,167,139 vs 104,100,87)
-        return pal(soften(col, 0.05), M_PKIN)
     glass = "glass" in mat_tag or (not mat_tag and h > 45 and btype in ("office", "commercial", "hotel", "yes", "retail")
                                    and "building:colour" not in t)
     if glass:
@@ -877,14 +809,10 @@ def wall_style(f):
         col = hex_rgb("#c9c6bd")
     if mat_tag in ("brick",) and col is None:
         col = hex_rgb("#a95f45")
-    core = CORE.contains(f["geom"].representative_point())
     if col is None:
-        walls = CORE_WALLS if core else WALL_DEFAULTS
-        col = hex_rgb(walls[stable_hash(f["id"]) % len(walls)])
+        col = hex_rgb(WALL_DEFAULTS[stable_hash(f["id"]) % len(WALL_DEFAULTS)])
     if btype in SACRED or tag(f, "amenity") == "place_of_worship":
         return pal(soften(col), M_CLASSIC)  # stone or brick, tall windows: not the shader's office grid of storeys
-    if core:
-        return pal(soften(col), M_TENEMENT)
     return pal(soften(col), M_WALL)
 
 
@@ -894,11 +822,8 @@ ROOF_OVERRULED = []
 def roof_style(f):
     col = parse_colour(tag(f, "roof:colour"))
     if col is None and (f["tags"].get("roof:material") or "").lower() == "glass":
-        return pal(soften(hex_rgb("#93adbf"), 0.06), M_GLASS)  # glass atrium roofs (Politechnika's hall): blue-grey
+        return pal(soften(hex_rgb("#93adbf"), 0.06), M_GLASS)  # glass atrium roofs: blue-grey
     h = float(np.median(top[f["rr"], f["cc"]]))
-    if in_pkin(f) and col == hex_rgb("#666666"):
-        # OSM's dark grey: the ortho shows light stone-grey roofs (its own colours carry the tower's shadow)
-        return pal(soften(hex_rgb("#bab3a5"), 0.05), M_ROOF, q=12)
     if h < 40:
         cc = cellcol[f["rr"], f["cc"]]
         L = lum[f["rr"], f["cc"]]
@@ -917,13 +842,9 @@ def roof_style(f):
     if col is None:
         col = hex_rgb("#7d7f84")
     col = np.array(col, float) * 1.05  # ortho is slightly dark
-    tiles = (tag(f, "roof:material") or "") in ("roof_tiles", "tile", "tiles") or CORE.contains(f["geom"].representative_point())
-    # and carries blue sky reflections -- but not a tiled roof's red, which went pink (the Old Town: Rynek photos)
-    red = tiles and col[0] > col[2] + 25  # the ortho's sunlit tiles read orange; in photos they are a brick red-brown
-    if red and CORE.contains(f["geom"].representative_point()):
-        # one of three tile shades: the house's ortho median mixed in dormers and skylights (pink and orange roofs
-        # side by side where the ortho shows one red-brown)
-        return pal(soften(hex_rgb(["#a4533b", "#9a4b35", "#ad5d41"][stable_hash(f["id"]) % 3]), 0.05), M_ROOF, q=12)
+    tiles = (tag(f, "roof:material") or "") in ("roof_tiles", "tile", "tiles")
+    # and carries blue sky reflections -- but not a tiled roof's red, which went pink
+    red = tiles and col[0] > col[2] + 25  # the ortho's sunlit tiles read orange; tiles are a brick red-brown
     col = tuple(np.clip((col.mean() + (col - col.mean()) * (0.85 if red else 0.6)) * (0.9 if red else 1.0), 0, 255))
     return pal(soften(col, 0.1), M_ROOF, q=12)
 
@@ -935,7 +856,7 @@ for f in render:
     if pal.entries[f["wall"]][3] == M_GLASS and wc is not None and wc == rc:
         f["roof"] = f["wall"]
 
-# parts under 1 m wide along a bigger one (Focus's dark frame round its glass box, trims, fins): at 1 m they are one
+# parts under 1 m wide along a bigger one (a dark frame round a glass box, trims, fins): at 1 m they are one
 # cell per step of a rotated wall, a dotted staircase that striped the whole facade -- they take the bigger part's wall
 THIN_LOG = []
 _pl = [f for f in render if f["part"] and f["maxh"]]
@@ -947,7 +868,7 @@ for f in _pl:
     _mr = f["geom"].minimum_rotated_rectangle
     _xy = np.array(_mr.exterior.coords)
     _ang = math.degrees(math.atan2(_xy[1, 1] - _xy[0, 1], _xy[1, 0] - _xy[0, 0])) % 90
-    rotated = 12 < _ang < 78  # on the grid a 1 m frame or band draws cleanly (Oxford Tower's white frame, Varso's bands)
+    rotated = 12 < _ang < 78  # on the grid a 1 m frame or band draws cleanly (a white frame, horizontal bands)
     (_thin if ndimage.distance_transform_edt(m_).max() <= 1.5 and rotated else _thk).append(f)  # (1.41: 2 across on a diagonal)
 _bb = np.array([(f["rr"].min(), f["rr"].max(), f["cc"].min(), f["cc"].max()) for f in _thk]) if _thk else np.zeros((0, 4))
 n_thin = 0
@@ -977,8 +898,23 @@ note("thin parts given their neighbour's wall:", n_thin, "of", len(_thin))
 json.dump(THIN_LOG, open(DBG / "thin_parts.json", "w"))
 
 note("OSM roof colours overruled by the ortho:", len(ROOF_OVERRULED), ROOF_OVERRULED[:8])
-# the tallest a tree may be: ~30 m in central Warsaw; East Portland's Douglas firs (Powell Butte) reach 55-60 m
-TREE_MAX = 32 if CITY == "warsaw" else 75
+# the ground under the roads, levelled where the DTM jumps along them (road_level.py): round the interchanges the bare
+# earth keeps pier footings, abutments and the decks crossing over a ramp, and the roads painted on them broke into 1-2 m
+# stairs and 5 m spikes. Not under buildings or on the water; under a bridge deck the ground may only drop (the deck
+# stands where it clears the ground). Before the soil, the retaining walls, the trees and the decks read g
+import road_level
+_under = np.zeros((D, W), np.uint8)
+burn(_under, [(p_, 1) for p_, _, _ in bridge_shapes] + [(geom, 1) for oid, typ, t, geom in osm.areas_with("man_made", ("bridge",))])
+_under = ndimage.binary_dilation(_under > 0, iterations=2)
+_g0 = g
+g, _lev, _st = road_level.level(g, dtm, BASE, road_ways, ~bmask & (gcol != C["water"]), _under)
+note("road ground levelled where the DTM jumps along the way:", _st["ways"], "ways,", _st["cells"], "road cells (",
+     _st["moved"], "moved),", _st["apron"], "apron cells eased; ground steps of 2 m+ along the ways",
+     road_level.steps(_g0, road_ways, CHUNK_INFO and CHUNK_INFO["core"]), "->",
+     road_level.steps(g, road_ways, CHUNK_INFO and CHUNK_INFO["core"]))
+del _under, _g0, _lev
+# the tallest a tree may be: East Portland's Douglas firs (Powell Butte) reach 55-60 m
+TREE_MAX = 75
 # room for buildings and for canopy: on Powell Butte the tallest things are firs on the highest ground, not roofs
 H = int(max(topi.max() + g.max(), (g + np.clip(nd_max, 0, TREE_MAX)).max(), g.max()) + 12)
 note("volume height", H)
@@ -1010,7 +946,7 @@ roofcol_fix = np.zeros((D, W), np.uint16)
 for f in sorted(render, key=lambda f: f["maxh"] or float(np.median(top[f["rr"], f["cc"]]))):
     basewall[f["rr"], f["cc"]] = f["wall"]
 # an outline's cell outside all its parts, where the LiDAR stands as tall as a part within 4 m, is that part mapped a
-# little small (the Telecom tower's beige concrete came out in the outline's brown glass): the part's wall
+# little small (a tower's concrete came out in its outline's glass): the part's wall
 _parts = sorted([f for f in render if f["part"] and f["maxh"]], key=lambda f: f["maxh"])
 _pid = np.zeros((D, W), np.int32)
 for i_, f in enumerate(_parts, 1):
@@ -1033,14 +969,14 @@ for f in render:
         if d_[i_, j_] > 4:
             continue
         p_ = _parts[sub_[ir_[i_, j_], ic_[i_, j_]] - 1]
-        # a rim up to 2 m wide round a part (Focus: one outline cell per step of its rotated walls, striping its
+        # a rim up to 2 m wide round a part (one outline cell per step of a rotated wall, striping the part's
         # glass in the outline's dark grey) as soon as it stands 70 % of the part's height; up to 4 m when as tall
         ok_ = (d_[i_, j_] <= 2 and topi[r_, c_] >= 0.7 * p_["maxh"]) or abs(p_["maxh"] - topi[r_, c_]) <= 6
         if ok_ and p_["wall"] != basewall[r_, c_]:
             basewall[r_, c_] = p_["wall"]
             n_pw += 1
 note("outline cells given their adjacent part's wall:", n_pw)
-# LiDAR tower taller than the OSM part covering the cell (footprints misregistered, e.g. Marriott):
+# LiDAR tower taller than the OSM part covering the cell (footprints misregistered):
 # take the facade from the nearest OSM part that is tall enough to explain the height
 tall_id = np.zeros((D, W), np.int32)
 tall_feats = sorted([f for f in render if (f["maxh"] or 0) >= 30], key=lambda f: f["maxh"])
@@ -1092,7 +1028,7 @@ if _gn:
     green_roof &= np.r_[False, ndimage.sum(green_roof, _gl, range(1, _gn + 1)) >= 12][_gl]
 # a small step in a facade (a 1-3 m setback, a stair of a sloping wing, an edge left lower by the LiDAR) is wall, not
 # roof: the building's roof colour (taken from the ortho over its whole top) put cream blobs and checkerboards on glass
-# towers (Rondo 1, Złota 44's wing). Patches under 25 cells more than 6 m below the highest top within 3 m.
+# towers. Patches under 25 cells more than 6 m below the highest top within 3 m.
 _ledge = bmask & (topi < ndimage.maximum_filter(np.where(bmask, topi, 0), 7) - 6)
 _lab, _n = ndimage.label(_ledge)
 if _n:
@@ -1102,28 +1038,9 @@ roofcol = np.where(_ledge & ~green_roof, basewall, roofcol)
 note("facade steps topped with wall colour:", int(_ledge.sum()))
 rr, cc = np.nonzero(bmask)
 vol[zt[rr, cc] - 1, rr, cc] = np.where(green_roof[rr, cc], C["garden"], roofcol[rr, cc])
-# a steep tiled roof steps 2-3 m from cell to cell: under its top voxel each step's side showed the wall's plaster, so
-# from the street the Old Town's roofs read as more storeys of facade. In the historic core, the side of a step down
-# to a lower cell of the same roof takes the roof's tiles or copper -- a dome's flanks step 3-4 m (a tower's side or a
-# setback of 5 m or more stays wall)
-core_m = np.zeros((D, W), bool)
-core_m[cells_of(CORE)] = True
-mats_of_ids = np.array([e[3] for e in pal.entries] + [0] * 256)
-n_rs = 0
-for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-    nb_t = np.roll(zt, (dr, dc), (0, 1)); nb_b = np.roll(bmask, (dr, dc), (0, 1))
-    step = bmask & nb_b & core_m & ~green_roof & (zt - nb_t >= 2) & (zt - nb_t <= 4)
-    for k in (2, 3, 4):
-        m = step & (zt - nb_t >= k)
-        rr_, cc_ = np.nonzero(m)
-        z_ = zt[rr_, cc_] - k
-        keep = mats_of_ids[vol[z_, rr_, cc_]] != M_ROOF
-        vol[z_[keep], rr_[keep], cc_[keep]] = roofcol[rr_[keep], cc_[keep]]
-        n_rs += int(keep.sum())
-note("historic core: roof step sides tiled:", n_rs)
 note("green roof cells:", int(green_roof.sum()))
 # rooftop plant rooms, lift housings and stair heads (1.5-5 m over a building's main roof, under 80 cells) are roof
-# material, not facade: they wore the facade's office windows and read as little houses on every roof (Metropolitan)
+# material, not facade: they wore the facade's office windows and read as little houses on every roof
 n_rb = 0
 for f in render:
     rr_, cc_ = f["rr"], f["cc"]
@@ -1167,7 +1084,7 @@ if len(tree_rc):
     near_tree[tree_rc[:, 0], tree_rc[:, 1]] = True
     near_tree = ndimage.binary_dilation(near_tree, iterations=3)
 veg = (~bmask) & (nd_mean > 2.2) & ((exg > 0.025) | (near_tree & (exg > -0.03)))
-# nor inside any building's outline: one drawn only through its parts (Salvator church) left the cells between its
+# nor inside any building's outline: one drawn only through its parts (a church) left the cells between its
 # parts out of bmask, and its green copper roof grew 1 800 leaf voxels, pillars up its front
 _allb = np.zeros((D, W), bool)
 for f in feats:
@@ -1194,7 +1111,7 @@ sizes = ndimage.sum(veg, lab, range(1, n + 1))
 veg &= np.isin(lab, np.nonzero(sizes >= 4)[0] + 1)
 hs = ndimage.gaussian_filter(np.where(veg, nd_mean, 0), 2) / np.maximum(ndimage.gaussian_filter(veg.astype(float), 2), 1e-3)
 crown_top = np.round(np.minimum(nd_mean, 40)).astype(np.int32)
-# against a wall the DSM is the wall's (Telecom tower, Salvator: 1 m green pillars 20-30 m up the facades): within 2 m
+# against a wall the DSM is the wall's (1 m green pillars 20-30 m up the facades): within 2 m
 # of a building a crown is no taller than its canopy away from the walls (gaussian mean x 1.25 + 2 m), 12 m with none
 _nearb = ndimage.binary_dilation(bmask, iterations=2) & veg
 _far = veg & ~ndimage.binary_dilation(bmask, iterations=2)
@@ -1215,11 +1132,9 @@ leafidx = np.array(LEAVES, np.uint16)[(4 - lbin) + 5 * (~yellowish)]
 
 # trunks: every known tree standing under a LiDAR crown gets one, from the ground up into its crown (the crown's leaf
 # columns start at crown_bot, so the trunk's top voxel touches them face to face: the crown stands, it does not float);
-# a known tree with no crown in the 2025 LiDAR (planted since) is drawn procedurally. Crowns that no database tree
+# a known tree with no crown in the 2014 LiDAR (planted since) is drawn procedurally. Crowns that no database tree
 # stands under get trunks at their tops (local maxima of the canopy height, >= 5 m apart).
 n_new = n_trunk = 0
-from shapely.ops import unary_union
-zlota = unary_union([l for oid, t, l in osm.lines if t.get("name") == "Złota"])
 canopy_near = ndimage.binary_dilation(veg, iterations=2)
 _vd, (_vr, _vc) = ndimage.distance_transform_edt(~veg, return_indices=True)
 trunk_at = np.zeros((D, W), bool)
@@ -1265,14 +1180,12 @@ for t in all_trees:
         t["drawn"] = "none"  # under another tree's crown edge: its own crown is not resolved
         continue
     n_new += 1
-    # Zielona Złota (opened Aug 2026): elms planted at ~9 m (research.md)
-    p = Point(t["x"], t["y"])
-    hgt = (t.get("height") if t["src"] != "city" else None) or (9 if p.x > 1000 and p.distance(zlota) < 12 else None)
+    hgt = (t.get("height") if t["src"] != "city" else None) or None
     landmarks.small_tree(vol, g, r, c, stable_hash(t["id"]), LEAVES, C["trunk"], height=hgt)
     t["drawn"] = "procedural"
     t["z"] = int(g[r, c])
 note("trunks under LiDAR crowns at known trees:", n_trunk)
-note("known trees without a 2025 LiDAR crown -> procedural:", n_new)
+note("known trees without a 2014 LiDAR crown -> procedural:", n_new)
 # crowns no database tree stands under: a trunk at each canopy top >= 5 m from any trunk
 peak = veg & (nd_mean >= ndimage.maximum_filter(np.where(veg, nd_mean, 0), size=7)) & (nd_mean >= 4)
 _td = ndimage.distance_transform_edt(~trunk_at)
@@ -1350,18 +1263,16 @@ for t in all_trees:
             rec[k_out] = t[k_src]
     _tr.append(rec)
 Path(OUT).mkdir(parents=True, exist_ok=True)
-json.dump(dict(sources={"city": "Baza Obiektów Zieleni, mapa.um.warszawa.pl (Zieleń)", "osm": "OpenStreetMap natural=tree",
-                        "um": "api.um.warszawa.pl drzewa (2010-13 inventory)",
-                        "lidar": "a crown in the 2025 LiDAR with no known tree under it (trunk at its top)",
-                        "crown": "Mapa Koron Drzew (2019) polygon the tree stands in"},
+json.dump(dict(sources={"osm": "OpenStreetMap natural=tree",
+                        "lidar": "a crown in the 2014 LiDAR with no known tree under it (trunk at its top)"},
                fields=dict(x="grid column", y="grid row", z="ground voxel", h="LiDAR crown top above ground, m",
-                           sp="species (Latin)", pl="species (Polish)", cm="trunk circumference, cm",
+                           sp="species (Latin)", pl="species:pl, where OSM tags it", cm="trunk circumference, cm",
                            drawn="lidar | procedural | none"), trees=_tr),
           open((DBG if CHUNK_INFO else Path(OUT)) / "trees.json", "w"), ensure_ascii=False, separators=(",", ":"))
 
-# ---------------------------------------------------------------- fountains (visual_ref.md, Commons photos Aug 2026)
-# Flat walk-on fountain on the filled-in Marszałkowska tunnel ramp: dark speckled granite cut into irregular
-# polygons, darker shard inlays, flush with the paving, slot drain round the edge, jets from steel rings ~2 m apart.
+# ---------------------------------------------------------------- fountains
+# splash pads: flat walk-on fountains, dark speckled granite cut into irregular polygons, darker shard inlays, flush
+# with the paving, slot drain round the edge, jets from steel rings ~2 m apart.
 GRAN = [pal("#6a6e71"), pal("#62666a"), pal("#72767a")]
 SHARD, DRAIN, RING = pal("#4a4d50"), pal("#3a3c3f", M_METAL), pal("#b9bdc0", M_METAL)
 n_jets = 0
@@ -1394,38 +1305,9 @@ for geom in splash_pads:
         vol[z0, r, c] = v
 note("splash-pad fountain jets:", n_jets)
 
-# "Mountain" mist fountain mid-block on Złota: an oval lawn with ~22 cream sandstone boulders and stepping stones
-BOULDER, STEP = pal("#d6cfc0"), pal("#c9c3b6")
-n_b = 0
-for oid, typ, t, geom in osm.areas:
-    if t.get("amenity") != "fountain" or t.get("fountain") == "splash_pad" or geom.area > 80 or tunnelish(t):
-        continue
-    near_zlota = geom.centroid.distance(zlota_line) < 15 if zlota_line is not None else False
-    if not near_zlota:
-        continue
-    cy, cx = geom.centroid.y, geom.centroid.x
-    rng = np.random.default_rng(oid % (2 ** 32))
-    for r in range(int(cy) - 5, int(cy) + 6):
-        for c in range(int(cx) - 7, int(cx) + 8):
-            e = ((r + 0.5 - cy) / 4.5) ** 2 + ((c + 0.5 - cx) / 6.5) ** 2
-            if e > 1 or bmask[r, c]:
-                continue
-            z0 = g[r, c] - 1
-            vol[z0, r, c] = C["grass"] if e > 0.18 else pal("#5a5e61")
-            if e > 0.18 and stable_hash(r, c, 3) % 9 == 0:
-                vol[z0, r, c] = STEP
-    for _ in range(22):
-        a, rad = rng.uniform(0, 2 * np.pi), rng.uniform(0.45, 0.95)
-        r, c = int(cy + 4.5 * rad * np.sin(a)), int(cx + 6.5 * rad * np.cos(a))
-        if not bmask[r, c]:
-            vol[g[r, c], r, c] = BOULDER
-            if rng.random() < 0.35 and not bmask[r, c + 1]:
-                vol[g[r, c + 1], r, c + 1] = BOULDER
-            n_b += 1
-note("boulder fountain boulders:", n_b)
 
-# ---------------------------------------------------------------- planted beds (Zielona Złota, Plac Centralny)
-# small leisure=garden / flowerbed islands are raised perennial beds edged with concrete bench-kerbs (photos 2026)
+# ---------------------------------------------------------------- planted beds
+# small leisure=garden / flowerbed islands are raised perennial beds edged with concrete bench-kerbs
 n_beds = 0
 for oid, typ, t, geom in osm.areas:
     if not (t.get("leisure") == "garden" or t.get("landuse") == "flowerbed") or tunnelish(t) or not (4 <= geom.area <= 400):
@@ -1461,31 +1343,7 @@ for oid, t, p in osm.nodes_with("highway", ("street_lamp",)):
     vol[z0 + hgt - 1, r, c] = C["lamp"]
     lamps.append((c, r, int(z0 + hgt - 1)))
 note("street lamps:", len(lamps))
-# Złota after the 2026 redesign: photos show slim lantern poles every ~15-20 m along the street, OSM maps only a
-# few. Infer lamps along the new Złota ways where OSM has none within 9 m.
-n_inf = 0
 lamp_xy = np.array([(c, r) for c, r, _ in lamps], float) if lamps else np.zeros((0, 2))
-for oid, t, line in osm.lines:
-    if t.get("name") != "Złota" or t.get("highway") not in ("living_street", "pedestrian") or line.length < 20:
-        continue
-    for k_, dist in enumerate(np.arange(8, line.length - 4, 18.0)):
-        p = line.interpolate(dist)
-        q_ = line.interpolate(min(dist + 1, line.length))
-        tx, ty = q_.x - p.x, q_.y - p.y
-        tl = max(np.hypot(tx, ty), 1e-6)
-        side = 5.5 if k_ % 2 else -5.5  # alternate kerbs, clear of the central walkway
-        c, r = int(p.x - ty / tl * side), int(p.y + tx / tl * side)
-        if not (0 <= c < W and 0 <= r < D) or bmask[r, c]:
-            continue
-        if len(lamp_xy) and np.min(np.hypot(lamp_xy[:, 0] - c, lamp_xy[:, 1] - r)) < 9:
-            continue
-        z0 = g[r, c]
-        vol[z0:z0 + 6, r, c] = np.where(vol[z0:z0 + 6, r, c] == 0, C["pole"], vol[z0:z0 + 6, r, c])
-        vol[z0 + 6, r, c] = C["lamp"]
-        lamps.append((c, r, int(z0 + 6)))
-        lamp_xy = np.vstack([lamp_xy, [c, r]])
-        n_inf += 1
-note("inferred lamps on renovated Złota (photos, OSM incomplete):", n_inf)
 
 for oid, typ, t, geom in osm.areas_with("amenity", ("shelter",)):
     if t.get("shelter_type") not in (None, "public_transport", "basic_hut") or bmask[cells_of(geom)].any():
@@ -1501,13 +1359,13 @@ for oid, t, p in osm.nodes_with("man_made", ("flagpole",)):
         hgt = int(parse_len(t.get("height")) or 9)
         vol[g[r, c]:g[r, c] + hgt, r, c] = C["fence"]
 
-# bridges / decks: over the rail cut (DTM drops below them) and the Vistula. The deck follows the bridge ways
+# bridges / decks: over the freeways, the rail cuts (the DTM drops below them) and the rivers. The deck follows the bridge ways
 # (bridge=yes roads, paths, tracks buffered to their width; man_made=bridge areas only near them). Its top takes the
 # colour of the way on it (asphalt, pavement, cycle lane, tram bed).
 deck_col = np.zeros((D, W), np.uint16)
 deck_lay = np.zeros((D, W), np.uint16)  # the layer of the way that owns the cell
 bridge_area = np.zeros((D, W), np.uint16)
-burn(bridge_area, [(geom, 1) for oid, typ, t, geom in osm.areas_with("man_made", ("bridge",))])
+burn(bridge_area, [(geom, i_ + 1) for i_, (oid, typ, t, geom) in enumerate(osm.areas_with("man_made", ("bridge",)))])  # which bridge
 for layer in sorted({l for _, _, l in bridge_shapes}):  # upper decks win
     burn(deck_col, [(p_, c_) for p_, c_, l in sorted(bridge_shapes, key=lambda x: -x[0].area) if l == layer])
     burn(deck_lay, [(p_, l + 1) for p_, c_, l in bridge_shapes if l == layer])
@@ -1546,24 +1404,34 @@ for line, hw, layer, _ in bridge_lines:
         h_ = np.where(h_ > hs_ + 0.6, hs_, h_)
     prof.append(np.column_stack([P_, h_, np.full(n_, layer + 1)]))
 deck_abs = np.zeros((D, W), np.float32)
+lower = None  # (rows, cols, height, colour) of the decks under a higher one in the same cell
+way_z = {}  # OSM id -> (points, z) of each bridge way's own deck: its vehicles stay on it where another crosses over
 if prof:
-    # across the deck the ways agree: one surface per layer, each point the low end (10th percentile) of its layer
-    # within 10 m. Each way on its own rounded to a different metre from its neighbour (steps along the deck between
-    # the lanes); and where they disagree, the higher ones stand under something -- Most Świętokrzyski's stays lean
-    # over the outer lanes for 150 m each side of the pylon, so their profile climbed smoothly to the pylon (no spike
-    # for the running median to knock down), and with the median of the lanes the deck rose 23 m in mounds round it
+    # across the deck the ways at one level agree: each point the low end (10th percentile) of the points within 10 m
+    # at its own level (their way's 25 m running median within 2.5 m of its own). Each way on its own rounded to a
+    # different metre from its neighbour (steps along the deck between the lanes); and where they disagree, the higher
+    # ones stand under something -- a cable-stayed bridge's stays lean over its outer lanes, so their profile climbs
+    # smoothly to the pylon (no spike for the running median to knock down), and with the median of the lanes the
+    # deck rose in mounds round it. The level, not the OSM layer: layer only orders
+    # the ways where they cross, and Portland's interchanges tag a ramp layer=1 beside a layer=1 viaduct 10 m over it
+    # (I-405 by US 30, I-5 by its own ramps) -- pooled by layer, the viaduct sank onto the ramp. Within one mapped
+    # bridge (man_made=bridge) its ways of one layer still pool whatever their level: that is the stays' case
     allp = np.vstack(prof)
-    for L_ in np.unique(allp[:, 3]):
-        sel_ = allp[:, 3] == L_
-        sub_ = allp[sel_]
-        nb_ = cKDTree(sub_[:, :2]).query_ball_point(sub_[:, :2], 10.0)
-        allp[sel_, 2] = [np.percentile(sub_[i_, 2], 10) for i_ in nb_]
+    lev_ = np.concatenate([ndimage.median_filter(pw_[:, 2], min(25, len(pw_)), mode="nearest") for pw_ in prof])
+    bid_ = bridge_area[np.clip(allp[:, 1].astype(int), 0, D - 1), np.clip(allp[:, 0].astype(int), 0, W - 1)].astype(np.int64)
+    one_ = bid_ * 64 + allp[:, 3].astype(np.int64)  # (bridge, layer); 0 off any mapped bridge
+    nb_ = cKDTree(allp[:, :2]).query_ball_point(allp[:, :2], 10.0)
+    h0_ = allp[:, 2].copy()
+    allp[:, 2] = [np.percentile(h0_[i_][(np.abs(lev_[i_] - lev_[k_]) < 2.5) | ((bid_[k_] > 0) & (one_[i_] == one_[k_]))], 10)
+                  for k_, i_ in enumerate(map(np.asarray, nb_))]
     k0 = 0
     for i_, pw_ in enumerate(prof):
         h_ = allp[k0:k0 + len(pw_), 2]
         n_ = len(h_)
         pw_[:, 2] = ndimage.uniform_filter1d(ndimage.median_filter(h_, min(25, n_), mode="nearest"), min(15, n_), mode="nearest")
         k0 += n_
+    for oid_, pw_ in zip(bridge_oids, prof):
+        way_z[oid_] = (pw_[:, :2], np.round(pw_[:, 2] - BASE).astype(int))
     # a bridge way often ends (in OSM) metres before the ground climbs back to the deck: the deck carries on along the
     # way's direction, level, until the ground is within 1.5 m of it (up to 15 m) -- no hole for the cars to drop into
     ext_shapes = []
@@ -1593,19 +1461,65 @@ if prof:
         deck_lay[m_ > 0] = L_
         deck |= m_ > 0
     note("bridge ends carried on to meet the ground:", len(ext_shapes))
-    prof = np.vstack(prof)
     # where the ground climbs to the deck (an abutment, an embankment the DTM runs up under the deck) the LiDAR stands
     # less than 2 m over it: still the deck, if the surface is at the deck's level (else pits down to the ground)
     abut = (deck_col > 0) & ~bmask & ~deck & ndimage.binary_dilation(deck, iterations=15)
-    rr, cc = np.nonzero(deck | abut)
-    for L_ in np.unique(deck_lay[rr, cc]):
-        sel = deck_lay[rr, cc] == L_
-        pts = prof if L_ == 0 or not (prof[:, 3] == L_).any() else prof[prof[:, 3] == L_]
-        d_, k_ = cKDTree(pts[:, :2]).query(np.column_stack([cc[sel] + 0.5, rr[sel] + 0.5]), k=min(12, len(pts)))
-        w_ = 1 / np.maximum(d_, 0.5) ** 2  # a smooth surface between the ways: any step is a contour across the deck
-        deck_abs[rr[sel], cc[sel]] = (pts[k_, 2] * w_).sum(1) / w_.sum(1)
+    # every way's own cells at its own height: the way's nearest profile point, smoothed over the points nearby at
+    # that level (any way's: the carriageways of one deck, a ramp leaving it) -- one smooth surface per level, any
+    # step a contour across the deck. One height per cell (the top layer's, blended from all its ways) cut every lower
+    # deck where a higher one crossed it and smeared ways of one layer at different heights into each other
+    W_poly = [s_[0] for s_ in bridge_shapes] + [s_[0] for s_ in ext_shapes]
+    W_col = np.array([s_[1] for s_ in bridge_shapes] + [s_[1] for s_ in ext_shapes])
+    W_lay = np.array([s_[2] for s_ in bridge_shapes] + [s_[2] - 1 for s_ in ext_shapes])
+    W_area = np.array([p_.area for p_ in W_poly])
+    allp = np.vstack(prof)
+    tree_ = cKDTree(allp[:, :2])
+    kk_ = min(16, len(allp))
+    cr_, cc_, ch_, cw_ = [], [], [], []
+    for i_, (poly_, pw_) in enumerate(zip(W_poly, prof)):
+        r_, c_ = cells_of(poly_)
+        k_ = ~bmask[r_, c_]
+        r_, c_ = r_[k_], c_[k_]
+        if not len(r_):
+            continue
+        q_ = np.column_stack([c_ + 0.5, r_ + 0.5])
+        base_ = pw_[cKDTree(pw_[:, :2]).query(q_)[1], 2]
+        d_, k_ = tree_.query(q_, k=kk_)
+        d_, k_ = d_.reshape(len(q_), -1), k_.reshape(len(q_), -1)
+        w_ = np.where(np.abs(allp[k_, 2] - base_[:, None]) < 2.0, 1 / np.maximum(d_, 0.5) ** 2, 0)
+        ws_ = w_.sum(1)
+        cr_.append(r_)
+        cc_.append(c_)
+        ch_.append(np.where(ws_ > 0, (allp[k_, 2] * w_).sum(1) / np.maximum(ws_, 1e-9), base_))
+        cw_.append(np.full(len(r_), i_))
+    cell_, ch_, cw_ = np.concatenate(cr_) * W + np.concatenate(cc_), np.concatenate(ch_), np.concatenate(cw_)
+    o_ = np.lexsort((ch_, cell_))
+    cell_, ch_, cw_ = cell_[o_], ch_[o_], cw_[o_]
+    # the ways over a cell in levels: 4 m or more apart (the 2 m deck and headroom under it) one stands over the
+    # other; nearer they are one deck at the highest's height (a ramp peeling off a carriageway)
+    grp_ = np.cumsum(np.r_[True, (cell_[1:] != cell_[:-1]) | (np.diff(ch_) >= 4.0)]) - 1
+    ng_ = int(grp_[-1]) + 1
+    gh_ = np.full(ng_, -np.inf)
+    np.maximum.at(gh_, grp_, ch_)
+    gcell_ = np.zeros(ng_, np.int64)
+    gcell_[grp_] = cell_
+    o2_ = np.lexsort((-W_area[cw_], W_lay[cw_], grp_))  # a level's colour: its upper layer's, then the narrower way's
+    last_ = np.r_[grp_[o2_][1:] != grp_[o2_][:-1], True]
+    gcol_ = np.zeros(ng_, W_col.dtype)
+    gcol_[grp_[o2_][last_]] = W_col[cw_[o2_][last_]]
+    top_ = np.r_[gcell_[1:] != gcell_[:-1], True]  # (levels sorted by height within a cell: the last is the top)
+    tr_, tc_ = np.divmod(gcell_[top_], W)
+    covered = np.zeros((D, W), bool)
+    covered[tr_, tc_] = True
+    deck_abs[tr_, tc_] = gh_[top_]
+    deck_col[tr_, tc_] = np.where(deck_col[tr_, tc_] > 0, gcol_[top_], 0)
+    # the deck between the ways (the bridge area, the slits closed between carriageways): its nearest way cell's
+    _, (ir_, ic_) = ndimage.distance_transform_edt(~covered, return_indices=True)
+    deck_abs = np.where(covered, deck_abs, deck_abs[ir_, ic_])
+    lr_, lc_ = np.divmod(gcell_[~top_], W)
+    lower = (lr_, lc_, gh_[~top_], gcol_[~top_])
 zt_ = np.round(deck_abs - BASE).astype(np.int32)
-if prof is not None and len(prof):
+if prof:
     deck |= abut & (np.abs(dsm_mean - deck_abs) < 1.0)
 deck &= zt_ >= g + 1
 deck_h = np.where(deck, zt_ - g, 0).astype(np.float32)
@@ -1623,7 +1537,7 @@ for _z in range(int(g.min()), int(zt_.max()) + 6):
     _under = _z < zt_[_rw[_m], _cw[_m]] - 2
     vol[_z, _rw[_m], _cw[_m]] = np.where((_under & _wet[_m]) | _leafy[_v], 0, _v)  # (a crown poking through the deck too)
 # and beside a deck over the water (3 m): the LiDAR's returns off the deck's edge, green in the ortho, stood as crowns
-# hanging from the edge down to the river (Most Śląsko-Dąbrowski); no tree grows in the river there
+# hanging from the edge down to the river; no tree grows in the river there
 _rim = ndimage.binary_dilation(deck, iterations=3) & ~deck & water_
 _rr, _cr = np.nonzero(_rim)
 n_rim = 0
@@ -1648,6 +1562,21 @@ burn(_rl, bridge_rails + rails, all_touched=True)  # (the ground track's too: th
 _on = deck & (_rl > 0) & (deck_col == C["ballast"])
 deck_col[_on] = _rl[_on]
 note("rail decks: ballast fill", int(_fill.sum()), "rail cells", int(_on.sum()))
+# the decks under a higher one (an interchange's ramps, a viaduct under the bridge approach): their own slab at their
+# own height, under a drawn deck, over the ground, with headroom to the deck over them
+n_low = 0
+if lower is not None and len(lower[0]):
+    lr_, lc_, lh_, lcol_ = lower
+    lz_ = np.round(lh_ - BASE).astype(np.int32)
+    k_ = deck[lr_, lc_] & (lz_ >= g[lr_, lc_] + 1) & (lz_ <= zt_[lr_, lc_] - 3)
+    lr_, lc_, lz_, lcol_ = lr_[k_], lc_[k_], lz_[k_], lcol_[k_]
+    lcol_ = np.where((lcol_ == C["ballast"]) & (_rl[lr_, lc_] > 0), _rl[lr_, lc_], lcol_)
+    lcol_ = np.where(lcol_ == 0, C["deck"], lcol_)
+    for dz in (1, 2):
+        vol[lz_ - dz, lr_, lc_] = C["deck"]
+    vol[lz_ - 1, lr_, lc_] = lcol_
+    n_low = len(lr_)
+note("deck cells under a higher deck (their own level):", n_low)
 rr, cc = np.nonzero(deck)
 if len(rr):
     zt_ = zt_[rr, cc]
@@ -1655,7 +1584,7 @@ if len(rr):
         vol[zt_ - dz, rr, cc] = C["deck"]
     vol[zt_ - 1, rr, cc] = deck_col[rr, cc]
 note("bridge deck cells:", int(deck.sum()))
-# bridge pylons (Most Świętokrzyski's ~90 m mast): compact LiDAR blobs far above the deck inside a bridge
+# bridge pylons and towers: compact LiDAR blobs far above the deck inside a bridge
 pyl = (bridge_area > 0) & (nd_max > np.where(deck_h > 0, deck_h, nd_mean) + 45) & ~bmask  # the stays fan out low; only the mast stands this high
 pyl = ndimage.binary_opening(pyl, iterations=2)  # the cable-stay fan is a thin sheet in the LiDAR; the mast is thick
 lab_, n_ = ndimage.label(pyl)
@@ -1670,97 +1599,11 @@ for i_, sl in enumerate(ndimage.find_objects(lab_), 1):
         vol[z0_:z1_, r_, c_] = np.where(vol[z0_:z1_, r_, c_] == 0, C["fence"], vol[z0_:z1_, r_, c_])
     n_pyl += 1
 note("bridge pylons from LiDAR:", n_pyl)
-# Most Świętokrzyski's stays (LiDAR only catches them as a blur): an A-pylon on the Praga bank, 87.5 m above the river,
-# 48 cables 51-171 m long in a semi-fan over spans of 180 m (river) + 140 m -> 12 per side per plane, anchored down
-# the top 30 m of the pylon, landing on both deck edges (structurae.net/structures/swietokrzyski-bridge, ITB 2001)
-from shapely.ops import linemerge as _lm
-_sw = _lm([l for oid, t, l in osm.lines if t.get("name") == "Most Świętokrzyski" and t.get("highway") in ROADS])
-_sw = max(getattr(_sw, "geoms", [_sw]), key=lambda l: l.length) if not _sw.is_empty else None
-n_cab = 0
-stay = pal("#c9cdd0")  # matte grey-white: the shiny metal read as glare from afar
-if _sw is not None and n_pyl:
-    lab_, _ = ndimage.label(pyl)
-    blobs = [(i_, sl) for i_, sl in enumerate(ndimage.find_objects(lab_), 1) if sl is not None]
-    best = None
-    for i_, sl in blobs:
-        rr_, cc_ = np.nonzero(lab_[sl] == i_)
-        cy_, cx_ = rr_.mean() + sl[0].start, cc_.mean() + sl[1].start
-        dd = _sw.distance(Point(cx_, cy_))
-        if dd < 25 and (best is None or dd < best[0]):
-            hz = float(max(g[r_ + sl[0].start, c_ + sl[1].start] + nd_max[r_ + sl[0].start, c_ + sl[1].start] for r_, c_ in zip(rr_, cc_)))
-            best = (dd, cx_, cy_, hz)
-    if best:
-        _, px, py, ptop = best
-        sp = _sw.project(Point(px, py))
-        L = _sw.length
-        # the pylon as the photos and the LiDAR show it: an A-frame across the deck, two 2.5 m legs piercing the deck
-        # between the carriageways and the cycle paths (+-10 m; the 2025 returns at 5-15 m above the deck) leaning in
-        # to meet 50 m above it, then a single 3 m mast to the top; the LiDAR blob extruded from the ground read as a
-        # solid tower
-        q0, q1 = _sw.interpolate(max(sp - 2, 0)), _sw.interpolate(min(sp + 2, L))
-        tx_, ty_ = q1.x - q0.x, q1.y - q0.y; tl = max(math.hypot(tx_, ty_), 1e-6); tx_, ty_ = tx_ / tl, ty_ / tl
-        nx_, ny_ = -ty_, tx_
-        pr, pc = int(py), int(px)
-        gz_ = int(g[pr, pc])
-        dz_ = gz_ + int(deck_h[pr, pc] if deck_h[pr, pc] > 0 else 12)
-        rr0, rr1, cc0, cc1 = pr - 30, pr + 31, pc - 30, pc + 31
-        blk = vol[gz_:, rr0:rr1, cc0:cc1]  # the LiDAR blob, all of it: the A-frame below replaces it
-        blk[blk == C["fence"]] = 0
-        pylc = pal("#d6d8d6", M_CONCRETE)
-        zmeet = dz_ + 50
-        for zz in range(gz_, int(ptop) + 1):
-            w_ = 10.0 if zz <= dz_ else max(0.0, 10.0 * (zmeet - zz) / (zmeet - dz_))
-            for lat in ((-1, 1) if w_ > 1.2 else (0,)):
-                for a in np.arange(-1.25, 1.3, 0.5):
-                    for b in np.arange(-1.25, 1.3, 0.5):
-                        if lat == 0 and (abs(a) > 1.5 or abs(b) > 1.0):
-                            continue
-                        x_ = px + tx_ * a + nx_ * (lat * w_ + b)
-                        y_ = py + ty_ * a + ny_ * (lat * w_ + b)
-                        vol[zz, int(y_), int(x_)] = pylc
-        for side, span in ((-1, 180.0), (1, 140.0)):
-            for k in range(12):
-                d = 30 + (span - 35) * (k + 1) / 12
-                s_ = sp + side * d
-                if not (0 <= s_ <= L):
-                    continue
-                q0, q1 = _sw.interpolate(s_), _sw.interpolate(min(s_ + 1, L))
-                tx_, ty_ = q1.x - q0.x, q1.y - q0.y
-                tl = max(math.hypot(tx_, ty_), 1e-6)
-                za = ptop - 2 - 28 * (k / 11)  # anchors spread down the pylon head: semi-fan
-                for lat in (-1, 1):
-                    ex, ey = q0.x - ty_ / tl * lat * 9, q0.y + tx_ / tl * lat * 9  # two inclined planes landing +-9 m (LiDAR)
-                    er, ec = int(ey), int(ex)
-                    if not (0 <= er < D and 0 <= ec < W):
-                        continue
-                    ez = g[er, ec] + (deck_h[er, ec] if deck_h[er, ec] > 0 else 12) + 1
-                    # one voxel per step along the major axis: a thin straight line, not a rope of double voxels; where
-                    # a step moves along two or three axes at once, the voxels in between too, so the stay is one
-                    # face-connected chain from pylon to deck (corner-touching voxels hold nothing up)
-                    n = int(max(abs(ex - px), abs(ey - py), abs(ez - za))) + 1
-                    prev = None
-                    for j in range(n + 1):
-                        f_ = j / n
-                        x_, y_, z_ = px + (ex - px) * f_, py + (ey - py) * f_, za + (ez - za) * f_
-                        cur = [int(y_), int(x_), int(z_)]
-                        pts_ = [cur]
-                        if prev is not None:
-                            p_ = list(prev)
-                            pts_ = []
-                            for ax in (2, 0, 1):  # down first, then across
-                                if p_[ax] != cur[ax]:
-                                    p_[ax] = cur[ax]
-                                    pts_.append(tuple(p_))
-                        for r_, c_, zz_ in pts_:
-                            if 0 <= r_ < D and 0 <= c_ < W and 0 <= zz_ < vol.shape[0] and vol[zz_, r_, c_] == 0:
-                                vol[zz_, r_, c_] = stay
-                        prev = cur
-                    n_cab += 1
-note("Most Świętokrzyski stays:", n_cab)
-# lamps on the bridges: OSM maps almost none on the Vistula bridges (0 on Świętokrzyski and Poniatowskiego), but they
-# are lit -- put one every 32 m on each kerb of the deck, as for Złota, unless OSM has a lamp within 12 m
+# lamps on the bridges: OSM maps few on the decks, but they are lit -- put one every 32 m on each kerb of the deck,
+# unless OSM has a lamp within 12 m
 n_bl = 0
-for line, w in bridge_roads:
+for line, w, i_way in bridge_roads:
+    pw_ = prof[i_way] if prof else None
     for k_, dist in enumerate(np.arange(10, line.length - 6, 32.0)):
         p = line.interpolate(dist)
         q_ = line.interpolate(min(dist + 1, line.length))
@@ -1774,6 +1617,8 @@ for line, w in bridge_roads:
             if len(lamp_xy) and np.min(np.hypot(lamp_xy[:, 0] - c, lamp_xy[:, 1] - r)) < 12:
                 continue
             z0 = int(g[r, c] + round(float(deck_h[r, c])))
+            if pw_ is not None and z0 > np.round(pw_[min(int(dist), len(pw_) - 1), 2] - BASE) + 2:
+                continue  # the road runs under another deck here: no pole through it
             vol[z0:z0 + 8, r, c] = np.where(vol[z0:z0 + 8, r, c] == 0, C["pole"], vol[z0:z0 + 8, r, c])
             vol[z0 + 8, r, c] = C["lamp"]
             lamps.append((c, r, int(z0 + 8)))
@@ -1781,8 +1626,8 @@ for line, w in bridge_roads:
             n_bl += 1
 note("inferred lamps on bridge decks (OSM has almost none):", n_bl)
 
-# ---------------------------------------------------------------- vehicles frozen from the 2025 LiDAR + ortho
-# only parked cars stay frozen; cars caught mid-carriageway by the 2025 flight are replaced by the live simulation
+# ---------------------------------------------------------------- vehicles frozen from the 2014 LiDAR + ortho
+# only parked cars stay frozen; cars caught mid-carriageway by the 2014 flight are replaced by the live simulation
 veh = (~bmask) & (~veg) & (parking_mask > 0) & (nd_mean > 1.1) & (nd_mean < 4.2)
 lab, n = ndimage.label(veh)
 objs = ndimage.find_objects(lab)
@@ -1842,10 +1687,6 @@ if os.environ.get("LMCACHE"):  # the volume before the curated landmark details,
                 open("data/cache/pre_state.pkl", "wb"))
 labels, views = landmarks.details(vol, g, top, topi, bmask, feats, pal, C, osm, cells_of, note, leaf_ids)
 import labels as labels_mod
-if CITY == "warsaw":
-    np.savez_compressed("data/debug/pkin_box.npz", vol=vol[:, 2360:2660, 600:900], g=g[2360:2660, 600:900],
-                        pal=np.array(pal.entries, np.int32))  # PKiN's block for facade work (r0=2360, c0=600)
-    labels = labels_mod.assemble(labels, osm, lambda r, c: int(g[r, c] + (topi[r, c] if bmask[r, c] else 0)))
 labels_mod.radii(labels, g, g + np.where(bmask, topi, 0))
 
 # ---------------------------------------------------------------- floating debris
@@ -1957,10 +1798,9 @@ if CHUNK_INFO:
     sys.exit(0)
 meta = dict(W=W, D=D, H=Hm, base=BASE, tiles=tile_info, center=[CX, CY], theta_deg=math.degrees(THETA), crs=f"EPSG:{EPSG}", trams=trams, jets=jets,
             palette=[list(e) for e in pal.entries], lamps=lamps, floods=floods, labels=labels, views=views,
-            sources=dict(osm=osm.timestamp, lidar="GUGiK NMPT/NMT 2025 (GK-FOTO.6201.5.2025)",
-                         ortho="GUGiK ortofotomapa 2025, 5 cm") if CITY == "warsaw" else
-            dict(osm=osm.timestamp, lidar=f"Oregon Lidar Consortium Metro {os.environ.get('LIDAR', '2014')} (DOGAMI / NOAA Digital Coast)",
-                 ortho="Oregon Statewide Imagery Program 2022, 1 ft"))
+            sources=dict(osm=osm.timestamp,
+                         lidar=f"Oregon Lidar Consortium Metro {os.environ.get('LIDAR', '2014')} (DOGAMI / NOAA Digital Coast)",
+                         ortho="Oregon Statewide Imagery Program 2022, 1 ft"))
 json.dump(meta, open(OUT / "meta.json", "w"))
 import traffic
 # QA aid: drivable-surface mask (1 = carriageway/road area, 2 = tram bed) for web/tools/qa.mjs
@@ -1987,7 +1827,7 @@ for _z in range(int(g.min()), int(_lim.max()) + 1 if len(_lim) else int(g.min())
 deck_near[_rb, _cb] = _top - g[_rb, _cb]
 _solid = ~_skip
 _solid[0] = False
-json.dump(traffic.build(g, deck_near, note, qa, water=(gcol == C["water"]) & (_dd <= 2), vol=vol, solid=_solid), open(OUT / "traffic.json", "w"), separators=(",", ":"))
+json.dump(traffic.build(g, deck_near, note, qa, water=(gcol == C["water"]) & (_dd <= 2), vol=vol, solid=_solid, way_z=way_z), open(OUT / "traffic.json", "w"), separators=(",", ":"))
 json.dump(report, open(DBG / "report.json", "w"), indent=1, ensure_ascii=False)
 
 # debug: top-down colour of highest voxel

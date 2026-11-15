@@ -8,7 +8,7 @@ set -e
 cd "$(dirname "$0")/.."
 c=$1
 name="c${c%,*}_${c#*,}"
-export PYTHONPATH=scripts CITY=portland CHUNK=$c NO_PBF_REFRESH=1
+export PYTHONPATH=scripts CHUNK=$c NO_PBF_REFRESH=1
 log="data/debug/build_$name.log"
 mkdir -p data/debug
 {

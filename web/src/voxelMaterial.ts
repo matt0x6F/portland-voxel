@@ -3,7 +3,8 @@ import type { Meta } from './types';
 import { FOLIAGE_CLASSES } from './foliage';
 import { dataTexture } from './util';
 
-// material ids, as in scripts/voxelize.py
+// material ids, as in scripts/voxelize.py; 7 (Warsaw's palace stone) is no longer drawn apart, but keeps its number
+// so the others keep theirs
 export const MAT = { SOLID: 0, WALL: 1, GLASS: 2, LEAF: 3, WATER: 4, LAMP: 5, METAL: 6, PKIN: 7, GRASS: 8, MARK: 9, SOIL: 10, CAR: 11,
   ROOF: 12, CONCRETE: 13, CLOCK: 14, BRONZE: 15, SIGN: 16, JET: 17, SIGNBAND: 18, RIBBON: 19, CLASSIC: 20, WINDOW: 21, TENEMENT: 22 } as const;
 
@@ -16,8 +17,6 @@ export interface VoxelUniforms {
   uNight: U<number>;
   uTime: U<number>;
   uHorizon: U<THREE.Color>;
-  uDrop: U<number>;
-  uFlood: U<THREE.Texture>;
   uWet: U<number>;
   uSnow: U<number>;
   uDay: U<number>;
@@ -33,7 +32,6 @@ export interface VoxelUniforms {
   uWinFloors: U<number[]>;
   uWinCol: U<THREE.Vector3[]>;
   uAlbedo: U<number>;
-  uPkinLight: U<THREE.Color>;
 }
 export interface BuildUniforms { uStage: U<number>; uBldOn: U<THREE.Texture> }
 export interface ZoneUniforms {
@@ -54,8 +52,6 @@ export function makeUniforms(meta: Meta, engine: Engine): VoxelUniforms & Partia
     uNight: { value: 0 },
     uTime: { value: 0 },
     uHorizon: { value: new THREE.Color(0.7, 0.75, 0.8) },
-    uDrop: { value: 0 },
-    uFlood: { value: tiny(THREE.RGFormat, new Uint8Array(2)) },
     uWet: { value: 0 },
     uSnow: { value: 0 },
     uDay: { value: 200 },
@@ -71,7 +67,6 @@ export function makeUniforms(meta: Meta, engine: Engine): VoxelUniforms & Partia
     uWinFloors: { value: new Array(8).fill(0) },
     uWinCol: { value: Array.from({ length: 8 }, () => new THREE.Vector3(0.7, 0.25, 0.05)) },
     uAlbedo: { value: 0.7 },
-    uPkinLight: { value: new THREE.Color(0.95, 0.74, 0.4) },
   };
   if (engine === 'lod') return base;
   if (engine === 'city') return { ...base, uStage: { value: 0 }, uBldOn: { value: tiny(THREE.RedFormat, new Uint8Array(1)) } };
@@ -183,7 +178,7 @@ const ZONES_PARS = `
 const FRAG_PARS = `
   uniform sampler2D uPalette; uniform sampler2D uLampMap;
   uniform vec2 uSize; uniform float uNight; uniform float uTime; uniform vec3 uHorizon;
-  uniform float uDrop; uniform sampler2D uFlood; uniform float uWet; uniform float uSnow; uniform float uAlbedo; uniform vec3 uPkinLight;
+  uniform float uWet; uniform float uSnow; uniform float uAlbedo;
   varying vec3 vVox; varying vec3 vN; varying float vAO; varying float vGz; flat varying int vPal; varying float vHide;
   float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
   float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -282,10 +277,6 @@ const SURFACE = `
       vec2 zone = vec2(floor(u / 12.0) + wpos * 13.7 + vN.x * 2.3, floor(lvl / 4.0) + vN.z * 4.1);
       gEmissive = windowLight(cell, zone, floor(lvl / 4.0)) * uNight;
     } else { gRough = 0.4; gMetal = 0.3; }
-  } else if (m == ${MAT.PKIN}) {
-    float tower = smoothstep(20.0, 28.0, lvl), wash = 1.0 - 0.3 * smoothstep(28.0, 190.0, lvl);
-    vec3 light = mix(vec3(1.0, 0.78, 0.5) * 0.6 * (1.0 - 0.6 * smoothstep(4.0, 18.0, lvl)), uPkinLight * wash * 2.4, tower);
-    gEmissive = vert ? col * light * uNight : vec3(0.0);
   } else if (m == ${MAT.WINDOW}) {
     gRough = 0.15; gMetal = 0.35;
     col *= 0.6;
@@ -310,13 +301,6 @@ const SURFACE = `
     float fres = 1.0 - clamp(dot(vN, V), 0.0, 1.0); fres *= fres; fres *= fres;
     col = mix(col, uHorizon * 0.8, clamp(0.08 + 0.55 * fres, 0.0, 0.55));
     if (vN.y > 0.5 && hash12(cell.xz * 0.37 + floor(uTime * 1.7 + h * 9.0)) < 0.006) col += vec3(0.35, 0.4, 0.38) * (1.0 - uNight) * (1.0 - uNight);
-    if (uDrop > 0.0) { // low water: where the estimated bed is shallower than the drop, a sandbank
-      float bed = texelFetch(uFlood, ivec2(cell.x, cell.z), 0).g * 25.5;
-      if (bed < uDrop) {
-        col = mix(vec3(0.3, 0.24, 0.15), vec3(0.62, 0.52, 0.36), smoothstep(0.05, 0.35, uDrop - bed)) * (0.92 + 0.12 * h);
-        gRough = 0.95; gMetal = 0.0;
-      }
-    }
   } else if (m == ${MAT.LAMP}) {
     col = base; gEmissive = vec3(1.0, 0.82, 0.55) * (0.15 + 3.2 * uNight);
   } else if (m == ${MAT.METAL}) {

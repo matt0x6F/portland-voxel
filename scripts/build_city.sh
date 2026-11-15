@@ -10,7 +10,7 @@
 #        JOBS=3 sh scripts/build_city.sh             three at a time
 set -e
 cd "$(dirname "$0")/.."
-export PYTHONPATH=scripts CITY=portland
+export PYTHONPATH=scripts
 JOBS=${JOBS:-2}
 mkdir -p data/raw data/debug data/cache data/chunks web/public/data
 [ -s data/raw/city_grid.json ] || uv run --with osmium python scripts/city_grid.py

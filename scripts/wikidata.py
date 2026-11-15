@@ -40,7 +40,7 @@ def fetch(ids):
     for k in range(0, len(todo), 50):
         q = urllib.parse.urlencode(dict(action="wbgetentities", ids="|".join(todo[k:k + 50]), format="json",
                                         props="labels|sitelinks|descriptions|claims", languages="pl|en"))
-        req = urllib.request.Request(f"{API}?{q}", headers={"User-Agent": "warsaw-vibe-voxel/1.0 (https://github.com/stared/warsaw-vibe-voxel)"})
+        req = urllib.request.Request(f"{API}?{q}", headers={"User-Agent": "portland-voxel/0.1"})
         for qid, e in get(req)["entities"].items():
             lab, desc = e.get("labels", {}), e.get("descriptions", {})
             known[qid] = dict(pl=lab.get("pl", {}).get("value"), en=lab.get("en", {}).get("value"),

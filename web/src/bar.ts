@@ -11,8 +11,6 @@ interface SliderSpec {
   step: number;
   marks: Record<string, number>;
   near: number;
-  log: boolean;
-  shift?: number; // a log scale of v + shift, for a range reaching zero or below
   show: (v: number) => string;
   onInput: (v: number) => void;
   onChange?: (v: number) => void;
@@ -21,28 +19,23 @@ interface SliderSpec {
 class Slider {
   readonly input: HTMLInputElement;
   private readonly val: HTMLElement;
-  private readonly toPos: (v: number) => number;
-  private readonly fromPos: (x: number) => number;
 
   constructor(host: HTMLElement, private readonly spec: SliderSpec) {
-    const { min, max, step, log, shift = 0 } = spec;
-    this.toPos = log ? (v) => Math.log(v + shift) : (v) => v;
-    this.fromPos = log ? (x) => Math.round((Math.exp(x) - shift) / step) * step : (x) => x;
-    const range = log ? `min="${this.toPos(min)}" max="${this.toPos(max)}" step="0.001"` : `min="${min}" max="${max}" step="${step}"`;
-    const row = el('label', 'row', `<span class="val"></span><span class="track"><input type="range" ${range}></span>`, host);
+    const { min, max, step } = spec;
+    const row = el('label', 'row', `<span class="val"></span><span class="track"><input type="range" min="${min}" max="${max}" step="${step}"></span>`, host);
     this.input = $<HTMLInputElement>('input', row);
     this.val = $('.val', row);
     this.input.addEventListener('input', () => {
-      const v = this.fromPos(+this.input.value);
+      const v = +this.input.value;
       this.show(v);
       spec.onInput(v);
     });
-    this.input.addEventListener('change', () => spec.onChange?.(this.fromPos(+this.input.value)));
+    this.input.addEventListener('change', () => spec.onChange?.(+this.input.value));
     this.input.addEventListener('keydown', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) e.stopPropagation(); }); // the walk keys still walk
   }
 
   set(v: number) {
-    this.input.value = String(this.toPos(v));
+    this.input.value = String(v);
     this.show(v);
   }
 
@@ -53,7 +46,7 @@ class Slider {
   }
 
   setMarks(marks: Record<string, number>) { this.spec.marks = marks; }
-  get value() { return this.fromPos(+this.input.value); }
+  get value() { return +this.input.value; }
 }
 
 const choices = (cls: string, label: string, names: string[], host: HTMLElement) =>
@@ -62,30 +55,25 @@ const choices = (cls: string, label: string, names: string[], host: HTMLElement)
 export class Bar {
   readonly el = el('div', '');
   readonly search: PlaceSearch;
-  readonly river: Slider;
   private readonly time: Slider;
   private readonly date: Slider;
   private readonly sky: HTMLElement;
 
-  constructor({ days, weathers, river, onDay, onDayEnd, onHour, onWeather, onRiver }: {
+  constructor({ days, weathers, onDay, onDayEnd, onHour, onWeather }: {
     days: Record<string, number>;
     weathers: string[];
-    river: Record<string, number>;
     onDay: (d: number) => void;
     onDayEnd: (d: number) => void;
     onHour: (h: number) => void;
     onWeather: (w: string) => void;
-    onRiver: (cm: number) => void;
   }) {
     this.el.id = 'bar';
     this.search = new PlaceSearch(this.el, 'Search Portland…');
-    this.date = new Slider(this.el, { min: 1, max: 365, step: 1, marks: days, near: 3, log: false, show: dayMonth, onInput: onDay, onChange: onDayEnd });
+    this.date = new Slider(this.el, { min: 1, max: 365, step: 1, marks: days, near: 3, show: dayMonth, onInput: onDay, onChange: onDayEnd });
     // the whole day: the clock follows Portland's live time (main.ts), small hours included
-    this.time = new Slider(this.el, { min: 0, max: 24 - 1 / 60, step: 1 / 60, marks: {}, near: 1 / 3, log: false, show: hhmm, onInput: onHour });
+    this.time = new Slider(this.el, { min: 0, max: 24 - 1 / 60, step: 1 / 60, marks: {}, near: 1 / 3, show: hhmm, onInput: onHour });
     this.sky = choices('sky', 'Weather', weathers, this.el);
     this.sky.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b) onWeather(b.dataset.v!); });
-    this.river = new Slider(this.el, { min: Math.min(...Object.values(river)), max: 1150, step: 1, marks: river, near: 20, log: true, shift: 460, show: (cm) => `Vistula ${cm} cm`, onInput: onRiver });
-    this.river.input.disabled = true;
   }
 
   setDay(d: number, times: Record<string, number>) { this.date.set(d); this.time.setMarks(times); }
@@ -97,7 +85,5 @@ export class Bar {
     $('.val', this.sky).innerHTML = `Weather${mark ? ` <span class="mark">${mark}</span>` : ''}`;
   }
   offer(w: string, possible: boolean) { $<HTMLButtonElement>(`button[data-v="${w}"]`, this.sky).disabled = !possible; }
-  setRiver(cm: number) { this.river.set(cm); }
-  showRiver(on: boolean) { this.river.input.closest('.row')!.classList.toggle('off', !on); }
   get rect() { return this.el.getBoundingClientRect(); }
 }
