@@ -14,6 +14,7 @@ from collections import defaultdict
 import numpy as np
 from pyproj import Transformer
 from scipy.ndimage import maximum_filter1d
+from scipy.spatial import cKDTree
 
 from aoi import D, EPSG, OSM_FILE, RAW, W, to_grid
 
@@ -78,11 +79,13 @@ def fit(p, offs, vol, solid, W, D, step=0.5):
     return out, int((zf > z0 + 0.5).sum() * step), longest * step
 
 
-def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
+def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None, way_z=None):
     """surf: (D, W) uint8, 1 = carriageway, 2 = tram bed; used to validate OSM lane counts against the paving.
     nd_mean: height of the walking/driving surface above the ground where it is a bridge deck (voxelize.py passes the
     deck height: the lowest LiDAR return around, not the cars or cable stays the 2025 flight caught on it).
-    vol, solid: the finished volume and which palette ids bear weight; every path is then fitted to it (fit)."""
+    vol, solid: the finished volume and which palette ids bear weight; every path is then fitted to it (fit).
+    way_z: OSM way id -> (points, z) of each bridge way's own deck: where a higher deck crosses it, nd_mean is the
+    higher one's, and its vehicles would hop up onto it."""
     data = json.load(open(OSM_FILE))
     # nodes of any bridge way (road, path, tram, rail): drawn on the deck, so agents there move at deck height
     bridge_nodes = {n for e in data["elements"] if e["type"] == "way" and e.get("tags", {}).get("bridge") not in (None, "no")
@@ -110,8 +113,16 @@ def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
         x, y = nodes[nid]
         return m <= x < W - m and m <= y < D - m
 
-    def z_at(x, y, bridge):
+    _wz = {}
+
+    def z_at(x, y, bridge, wid=None):
         c, r = min(max(int(x), 0), W - 1), min(max(int(y), 0), D - 1)
+        if bridge and way_z and wid in way_z:  # the way's own deck, within 3 m of its profile
+            if wid not in _wz:
+                _wz[wid] = (cKDTree(way_z[wid][0]), way_z[wid][1])
+            d, k = _wz[wid][0].query([x, y])
+            if d <= 3:
+                return int(_wz[wid][1][k])
         # on a deck: tagged bridge ways, and anything over water that has a deck above it (untagged bridge sidewalks)
         if (bridge or (water is not None and water[r, c])) and nd_mean[r, c] >= 1.5:  # decks stand >= 2 m
             return int(g[r, c] + round(nd_mean[r, c]))
@@ -146,14 +157,14 @@ def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
                 res.append((w, run))
         return res
 
-    def pts_of(seq, bridge):
+    def pts_of(seq, bridge, wid=None):
         """points of a node chain; long segments get a point every 3 m with its own height, so a vehicle follows a
         bridge deck (or a ramp) instead of the straight line between two far-apart OSM nodes"""
         out = []
         for a, b in zip(seq, seq[1:] + [None]):
             xa, ya = nodes[a]
             br = bridge or a in bridge_nodes
-            out.append([round(xa, 1), round(ya, 1), z_at(xa, ya, br)])
+            out.append([round(xa, 1), round(ya, 1), z_at(xa, ya, br, wid if bridge else None)])
             if b is None:
                 continue
             xb, yb = nodes[b]
@@ -162,7 +173,7 @@ def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
             for k in range(1, int(L // 3)):
                 f = k * 3 / L
                 x, y = xa + (xb - xa) * f, ya + (yb - ya) * f
-                out.append([round(x, 1), round(y, 1), z_at(x, y, on)])
+                out.append([round(x, 1), round(y, 1), z_at(x, y, on, wid if bridge else None)])
         # a lone point standing off both neighbours (a bridge end node reading a lamp base, a gap cell) is noise:
         # a vehicle would hop over it or dip into the deck
         for i in range(1, len(out) - 1):
@@ -220,7 +231,7 @@ def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
         if not ow and not rev:
             dirs.append((seg[::-1], int(lb), "backward"))
         for s, nl, dname in dirs:
-            p = pts_of(s, bridge)
+            p = pts_of(s, bridge, w["id"])
             L = length(p)
             if L < 1:
                 continue
@@ -334,7 +345,7 @@ def build(g, nd_mean, note, surf=None, water=None, vol=None, solid=None):
               "platform": 0.8, "cycleway": 0.15}
     for w, seg in split(pways):
         t = w["tags"]
-        p = pts_of(seg, t.get("bridge") not in (None, "no"))
+        p = pts_of(seg, t.get("bridge") not in (None, "no"), w["id"])
         L = length(p)
         if L < 0.8:
             continue

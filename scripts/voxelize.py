@@ -351,7 +351,8 @@ def on_bridge(t):
 foot_shapes, road_shapes, bridge_shapes = [], [], []  # bridge ways are painted on the deck, not on the river below
 bridge_rails = []  # (line, colour) the rails of tracks on bridges, drawn on the deck like those on the ground
 bridge_lines = []  # (line, half width, layer) of every way on a bridge: the deck's height profile is taken along them
-bridge_roads = []  # (line, width) of carriageways on bridges, for the inferred deck lamps
+bridge_roads = []  # (line, width, index in bridge_lines) of carriageways on bridges, for the inferred deck lamps
+bridge_oids = []  # the OSM id of each of bridge_lines (the vehicles on a way take its own deck, not one over it)
 for oid, t, line in osm.lines:
     hw = t.get("highway")
     if hw == "construction":
@@ -371,8 +372,9 @@ for oid, t, line in osm.lines:
         key = SURF.get(t.get("surface"), "asphalt") if (hw in ROADS or base in ROADS) else ("cycle" if hw == "cycleway" else SURF.get(t.get("surface"), "paving"))
         bridge_shapes.append((poly, C[key], int(parse_len(t.get("layer")) or 1)))
         bridge_lines.append((line, w / 2, int(parse_len(t.get("layer")) or 1), C[key]))
+        bridge_oids.append(oid)
         if (hw in ROADS or base in ROADS) and line.length > 60 and t.get("motor_vehicle") not in ("no", "private"):
-            bridge_roads.append((line, w))  # (not the Karowa footbridge, a living_street for service vans only)
+            bridge_roads.append((line, w, len(bridge_lines) - 1))  # (not the Karowa footbridge, a living_street for service vans only)
         continue
     if hw in ROADS or base in ROADS:
         road_shapes.append((poly, C[SURF.get(t.get("surface"), "asphalt")]))
@@ -414,6 +416,7 @@ for oid, t, line in osm.lines_with("railway"):
     if on_bridge(t):
         bridge_shapes.append((line.buffer(1.4 if tram else 1.9, cap_style="flat"), C["trambed" if tram else "ballast"], int(parse_len(t.get("layer")) or 1)))
         bridge_lines.append((line, 1.4 if tram else 1.9, int(parse_len(t.get("layer")) or 1), C["trambed" if tram else "ballast"]))
+        bridge_oids.append(oid)
         for off in (-0.72, 0.72):
             try:
                 bridge_rails.append((line.offset_curve(off), C["rail"]))
@@ -1507,7 +1510,7 @@ for oid, t, p in osm.nodes_with("man_made", ("flagpole",)):
 deck_col = np.zeros((D, W), np.uint16)
 deck_lay = np.zeros((D, W), np.uint16)  # the layer of the way that owns the cell
 bridge_area = np.zeros((D, W), np.uint16)
-burn(bridge_area, [(geom, 1) for oid, typ, t, geom in osm.areas_with("man_made", ("bridge",))])
+burn(bridge_area, [(geom, i_ + 1) for i_, (oid, typ, t, geom) in enumerate(osm.areas_with("man_made", ("bridge",)))])  # which bridge
 for layer in sorted({l for _, _, l in bridge_shapes}):  # upper decks win
     burn(deck_col, [(p_, c_) for p_, c_, l in sorted(bridge_shapes, key=lambda x: -x[0].area) if l == layer])
     burn(deck_lay, [(p_, l + 1) for p_, c_, l in bridge_shapes if l == layer])
@@ -1546,24 +1549,34 @@ for line, hw, layer, _ in bridge_lines:
         h_ = np.where(h_ > hs_ + 0.6, hs_, h_)
     prof.append(np.column_stack([P_, h_, np.full(n_, layer + 1)]))
 deck_abs = np.zeros((D, W), np.float32)
+lower = None  # (rows, cols, height, colour) of the decks under a higher one in the same cell
+way_z = {}  # OSM id -> (points, z) of each bridge way's own deck: its vehicles stay on it where another crosses over
 if prof:
-    # across the deck the ways agree: one surface per layer, each point the low end (10th percentile) of its layer
-    # within 10 m. Each way on its own rounded to a different metre from its neighbour (steps along the deck between
-    # the lanes); and where they disagree, the higher ones stand under something -- Most Świętokrzyski's stays lean
-    # over the outer lanes for 150 m each side of the pylon, so their profile climbed smoothly to the pylon (no spike
-    # for the running median to knock down), and with the median of the lanes the deck rose 23 m in mounds round it
+    # across the deck the ways at one level agree: each point the low end (10th percentile) of the points within 10 m
+    # at its own level (their way's 25 m running median within 2.5 m of its own). Each way on its own rounded to a
+    # different metre from its neighbour (steps along the deck between the lanes); and where they disagree, the higher
+    # ones stand under something -- Most Świętokrzyski's stays lean over the outer lanes for 150 m each side of the
+    # pylon, so their profile climbed smoothly to the pylon (no spike for the running median to knock down), and with
+    # the median of the lanes the deck rose 23 m in mounds round it. The level, not the OSM layer: layer only orders
+    # the ways where they cross, and Portland's interchanges tag a ramp layer=1 beside a layer=1 viaduct 10 m over it
+    # (I-405 by US 30, I-5 by its own ramps) -- pooled by layer, the viaduct sank onto the ramp. Within one mapped
+    # bridge (man_made=bridge) its ways of one layer still pool whatever their level: that is the stays' case
     allp = np.vstack(prof)
-    for L_ in np.unique(allp[:, 3]):
-        sel_ = allp[:, 3] == L_
-        sub_ = allp[sel_]
-        nb_ = cKDTree(sub_[:, :2]).query_ball_point(sub_[:, :2], 10.0)
-        allp[sel_, 2] = [np.percentile(sub_[i_, 2], 10) for i_ in nb_]
+    lev_ = np.concatenate([ndimage.median_filter(pw_[:, 2], min(25, len(pw_)), mode="nearest") for pw_ in prof])
+    bid_ = bridge_area[np.clip(allp[:, 1].astype(int), 0, D - 1), np.clip(allp[:, 0].astype(int), 0, W - 1)].astype(np.int64)
+    one_ = bid_ * 64 + allp[:, 3].astype(np.int64)  # (bridge, layer); 0 off any mapped bridge
+    nb_ = cKDTree(allp[:, :2]).query_ball_point(allp[:, :2], 10.0)
+    h0_ = allp[:, 2].copy()
+    allp[:, 2] = [np.percentile(h0_[i_][(np.abs(lev_[i_] - lev_[k_]) < 2.5) | ((bid_[k_] > 0) & (one_[i_] == one_[k_]))], 10)
+                  for k_, i_ in enumerate(map(np.asarray, nb_))]
     k0 = 0
     for i_, pw_ in enumerate(prof):
         h_ = allp[k0:k0 + len(pw_), 2]
         n_ = len(h_)
         pw_[:, 2] = ndimage.uniform_filter1d(ndimage.median_filter(h_, min(25, n_), mode="nearest"), min(15, n_), mode="nearest")
         k0 += n_
+    for oid_, pw_ in zip(bridge_oids, prof):
+        way_z[oid_] = (pw_[:, :2], np.round(pw_[:, 2] - BASE).astype(int))
     # a bridge way often ends (in OSM) metres before the ground climbs back to the deck: the deck carries on along the
     # way's direction, level, until the ground is within 1.5 m of it (up to 15 m) -- no hole for the cars to drop into
     ext_shapes = []
@@ -1593,19 +1606,65 @@ if prof:
         deck_lay[m_ > 0] = L_
         deck |= m_ > 0
     note("bridge ends carried on to meet the ground:", len(ext_shapes))
-    prof = np.vstack(prof)
     # where the ground climbs to the deck (an abutment, an embankment the DTM runs up under the deck) the LiDAR stands
     # less than 2 m over it: still the deck, if the surface is at the deck's level (else pits down to the ground)
     abut = (deck_col > 0) & ~bmask & ~deck & ndimage.binary_dilation(deck, iterations=15)
-    rr, cc = np.nonzero(deck | abut)
-    for L_ in np.unique(deck_lay[rr, cc]):
-        sel = deck_lay[rr, cc] == L_
-        pts = prof if L_ == 0 or not (prof[:, 3] == L_).any() else prof[prof[:, 3] == L_]
-        d_, k_ = cKDTree(pts[:, :2]).query(np.column_stack([cc[sel] + 0.5, rr[sel] + 0.5]), k=min(12, len(pts)))
-        w_ = 1 / np.maximum(d_, 0.5) ** 2  # a smooth surface between the ways: any step is a contour across the deck
-        deck_abs[rr[sel], cc[sel]] = (pts[k_, 2] * w_).sum(1) / w_.sum(1)
+    # every way's own cells at its own height: the way's nearest profile point, smoothed over the points nearby at
+    # that level (any way's: the carriageways of one deck, a ramp leaving it) -- one smooth surface per level, any
+    # step a contour across the deck. One height per cell (the top layer's, blended from all its ways) cut every lower
+    # deck where a higher one crossed it and smeared ways of one layer at different heights into each other
+    W_poly = [s_[0] for s_ in bridge_shapes] + [s_[0] for s_ in ext_shapes]
+    W_col = np.array([s_[1] for s_ in bridge_shapes] + [s_[1] for s_ in ext_shapes])
+    W_lay = np.array([s_[2] for s_ in bridge_shapes] + [s_[2] - 1 for s_ in ext_shapes])
+    W_area = np.array([p_.area for p_ in W_poly])
+    allp = np.vstack(prof)
+    tree_ = cKDTree(allp[:, :2])
+    kk_ = min(16, len(allp))
+    cr_, cc_, ch_, cw_ = [], [], [], []
+    for i_, (poly_, pw_) in enumerate(zip(W_poly, prof)):
+        r_, c_ = cells_of(poly_)
+        k_ = ~bmask[r_, c_]
+        r_, c_ = r_[k_], c_[k_]
+        if not len(r_):
+            continue
+        q_ = np.column_stack([c_ + 0.5, r_ + 0.5])
+        base_ = pw_[cKDTree(pw_[:, :2]).query(q_)[1], 2]
+        d_, k_ = tree_.query(q_, k=kk_)
+        d_, k_ = d_.reshape(len(q_), -1), k_.reshape(len(q_), -1)
+        w_ = np.where(np.abs(allp[k_, 2] - base_[:, None]) < 2.0, 1 / np.maximum(d_, 0.5) ** 2, 0)
+        ws_ = w_.sum(1)
+        cr_.append(r_)
+        cc_.append(c_)
+        ch_.append(np.where(ws_ > 0, (allp[k_, 2] * w_).sum(1) / np.maximum(ws_, 1e-9), base_))
+        cw_.append(np.full(len(r_), i_))
+    cell_, ch_, cw_ = np.concatenate(cr_) * W + np.concatenate(cc_), np.concatenate(ch_), np.concatenate(cw_)
+    o_ = np.lexsort((ch_, cell_))
+    cell_, ch_, cw_ = cell_[o_], ch_[o_], cw_[o_]
+    # the ways over a cell in levels: 4 m or more apart (the 2 m deck and headroom under it) one stands over the
+    # other; nearer they are one deck at the highest's height (a ramp peeling off a carriageway)
+    grp_ = np.cumsum(np.r_[True, (cell_[1:] != cell_[:-1]) | (np.diff(ch_) >= 4.0)]) - 1
+    ng_ = int(grp_[-1]) + 1
+    gh_ = np.full(ng_, -np.inf)
+    np.maximum.at(gh_, grp_, ch_)
+    gcell_ = np.zeros(ng_, np.int64)
+    gcell_[grp_] = cell_
+    o2_ = np.lexsort((-W_area[cw_], W_lay[cw_], grp_))  # a level's colour: its upper layer's, then the narrower way's
+    last_ = np.r_[grp_[o2_][1:] != grp_[o2_][:-1], True]
+    gcol_ = np.zeros(ng_, W_col.dtype)
+    gcol_[grp_[o2_][last_]] = W_col[cw_[o2_][last_]]
+    top_ = np.r_[gcell_[1:] != gcell_[:-1], True]  # (levels sorted by height within a cell: the last is the top)
+    tr_, tc_ = np.divmod(gcell_[top_], W)
+    covered = np.zeros((D, W), bool)
+    covered[tr_, tc_] = True
+    deck_abs[tr_, tc_] = gh_[top_]
+    deck_col[tr_, tc_] = np.where(deck_col[tr_, tc_] > 0, gcol_[top_], 0)
+    # the deck between the ways (the bridge area, the slits closed between carriageways): its nearest way cell's
+    _, (ir_, ic_) = ndimage.distance_transform_edt(~covered, return_indices=True)
+    deck_abs = np.where(covered, deck_abs, deck_abs[ir_, ic_])
+    lr_, lc_ = np.divmod(gcell_[~top_], W)
+    lower = (lr_, lc_, gh_[~top_], gcol_[~top_])
 zt_ = np.round(deck_abs - BASE).astype(np.int32)
-if prof is not None and len(prof):
+if prof:
     deck |= abut & (np.abs(dsm_mean - deck_abs) < 1.0)
 deck &= zt_ >= g + 1
 deck_h = np.where(deck, zt_ - g, 0).astype(np.float32)
@@ -1648,6 +1707,21 @@ burn(_rl, bridge_rails + rails, all_touched=True)  # (the ground track's too: th
 _on = deck & (_rl > 0) & (deck_col == C["ballast"])
 deck_col[_on] = _rl[_on]
 note("rail decks: ballast fill", int(_fill.sum()), "rail cells", int(_on.sum()))
+# the decks under a higher one (an interchange's ramps, a viaduct under the bridge approach): their own slab at their
+# own height, under a drawn deck, over the ground, with headroom to the deck over them
+n_low = 0
+if lower is not None and len(lower[0]):
+    lr_, lc_, lh_, lcol_ = lower
+    lz_ = np.round(lh_ - BASE).astype(np.int32)
+    k_ = deck[lr_, lc_] & (lz_ >= g[lr_, lc_] + 1) & (lz_ <= zt_[lr_, lc_] - 3)
+    lr_, lc_, lz_, lcol_ = lr_[k_], lc_[k_], lz_[k_], lcol_[k_]
+    lcol_ = np.where((lcol_ == C["ballast"]) & (_rl[lr_, lc_] > 0), _rl[lr_, lc_], lcol_)
+    lcol_ = np.where(lcol_ == 0, C["deck"], lcol_)
+    for dz in (1, 2):
+        vol[lz_ - dz, lr_, lc_] = C["deck"]
+    vol[lz_ - 1, lr_, lc_] = lcol_
+    n_low = len(lr_)
+note("deck cells under a higher deck (their own level):", n_low)
 rr, cc = np.nonzero(deck)
 if len(rr):
     zt_ = zt_[rr, cc]
@@ -1760,7 +1834,8 @@ note("Most Świętokrzyski stays:", n_cab)
 # lamps on the bridges: OSM maps almost none on the Vistula bridges (0 on Świętokrzyski and Poniatowskiego), but they
 # are lit -- put one every 32 m on each kerb of the deck, as for Złota, unless OSM has a lamp within 12 m
 n_bl = 0
-for line, w in bridge_roads:
+for line, w, i_way in bridge_roads:
+    pw_ = prof[i_way] if prof else None
     for k_, dist in enumerate(np.arange(10, line.length - 6, 32.0)):
         p = line.interpolate(dist)
         q_ = line.interpolate(min(dist + 1, line.length))
@@ -1774,6 +1849,8 @@ for line, w in bridge_roads:
             if len(lamp_xy) and np.min(np.hypot(lamp_xy[:, 0] - c, lamp_xy[:, 1] - r)) < 12:
                 continue
             z0 = int(g[r, c] + round(float(deck_h[r, c])))
+            if pw_ is not None and z0 > np.round(pw_[min(int(dist), len(pw_) - 1), 2] - BASE) + 2:
+                continue  # the road runs under another deck here: no pole through it
             vol[z0:z0 + 8, r, c] = np.where(vol[z0:z0 + 8, r, c] == 0, C["pole"], vol[z0:z0 + 8, r, c])
             vol[z0 + 8, r, c] = C["lamp"]
             lamps.append((c, r, int(z0 + 8)))
@@ -1987,7 +2064,7 @@ for _z in range(int(g.min()), int(_lim.max()) + 1 if len(_lim) else int(g.min())
 deck_near[_rb, _cb] = _top - g[_rb, _cb]
 _solid = ~_skip
 _solid[0] = False
-json.dump(traffic.build(g, deck_near, note, qa, water=(gcol == C["water"]) & (_dd <= 2), vol=vol, solid=_solid), open(OUT / "traffic.json", "w"), separators=(",", ":"))
+json.dump(traffic.build(g, deck_near, note, qa, water=(gcol == C["water"]) & (_dd <= 2), vol=vol, solid=_solid, way_z=way_z), open(OUT / "traffic.json", "w"), separators=(",", ":"))
 json.dump(report, open(DBG / "report.json", "w"), indent=1, ensure_ascii=False)
 
 # debug: top-down colour of highest voxel
