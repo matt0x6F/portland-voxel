@@ -15,6 +15,7 @@ import type { Detail, Streets } from './streets';
 import type { Transit } from './transit';
 import { Nav, type Mode, type Ride } from './nav/nav';
 import { makePost } from './post';
+import { makeResolution } from './resolution';
 import type { SearchItem } from './search';
 import { StreetLife } from './sim/life';
 import type { Kind, TrafficData } from './sim/types';
@@ -49,6 +50,8 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(28, innerWidth / innerHeight, 0.5, 9000);
 const controls = makeControls();
 const post = makePost(renderer, scene, camera);
+// the render scale follows the frame time, unless ?res= pins it (benchmarks, screenshots)
+const res = qs.get('res') ? null : makeResolution((s) => { renderer.setPixelRatio(s); onResize(); }, () => Math.min(devicePixelRatio, 2));
 const daylight = new Daylight(renderer, scene, engine === 'zones' ? 2048 : 4096);
 const nav = new Nav(camera, controls, renderer.domElement, scene, (v) => flyTo(v), onMode);
 const bar = new Bar({ days: DAYS, weathers: ['live', 'typical', ...Object.keys(WEATHERS)], river: RIVER, onDay: (d) => { live = false; setDay(d); followLive(); share(); },
@@ -100,7 +103,7 @@ function pickEngine(): Engine {
 
 function makeRenderer() {
   const r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', preserveDrawingBuffer: true });
-  r.setPixelRatio(Math.min(devicePixelRatio, 2));
+  r.setPixelRatio(+(qs.get('res') ?? 0) || Math.min(devicePixelRatio, 2));
   r.setSize(innerWidth, innerHeight);
   r.shadowMap.enabled = true;
   r.shadowMap.type = THREE.PCFShadowMap;
@@ -380,7 +383,6 @@ async function boot() {
 }
 
 let lastT = performance.now(), riverT = 0, riverSeen = -1e9;
-const frames: number[] = [];
 const t0 = lastT;
 let clockT = 0;
 // the live clock: once a second, Portland's time; past midnight the day turns (and today's typical weather with it);
@@ -403,7 +405,7 @@ renderer.setAnimationLoop((now) => {
   stepWeather(now);
   const dt = Math.min(0.1, (now - lastT) / 1000);
   lastT = now;
-  adapt(dt);
+  if (res && !document.body.classList.contains('loading')) res.frame(dt, now);
   nav.update(dt);
   if (nav.mode === 'orbit') { controls.update(); nav.clamp(); keepInside(); }
   const above = camera.position.y - (world ? world.groundAt(camera.position.x, camera.position.z) : 18) + 3;
@@ -435,14 +437,4 @@ renderer.setAnimationLoop((now) => {
   labels?.update(camera, world, barRect, hud?.rects ?? []);
 });
 
-window.__three = { camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, setWeather, map, daylight, post };
-
-// slow frames (the median of 15 over 45 ms): one pixel per CSS pixel
-function adapt(dt: number) {
-  if (document.body.classList.contains('loading') || renderer.getPixelRatio() <= 1) return;
-  frames.push(dt);
-  if (frames.length < 15) return;
-  const median = frames.sort((a, b) => a - b)[7];
-  frames.length = 0;
-  if (median > 0.045) { renderer.setPixelRatio(1); onResize(); }
-}
+window.__three = { camera, controls, nav, bar, scene, renderer, flyTo, setHour, setDay, setWeather, map, daylight, post, res };
