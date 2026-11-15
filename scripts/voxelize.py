@@ -336,6 +336,7 @@ def on_bridge(t):
 
 
 foot_shapes, road_shapes, bridge_shapes = [], [], []  # bridge ways are painted on the deck, not on the river below
+road_ways = []  # (line, half width, polygon) of every road on the ground: the ground under it is levelled (road_level.py)
 bridge_rails = []  # (line, colour) the rails of tracks on bridges, drawn on the deck like those on the ground
 bridge_lines = []  # (line, half width, layer) of every way on a bridge: the deck's height profile is taken along them
 bridge_roads = []  # (line, width, index in bridge_lines) of carriageways on bridges, for the inferred deck lamps
@@ -365,6 +366,7 @@ for oid, t, line in osm.lines:
         continue
     if hw in ROADS or base in ROADS:
         road_shapes.append((poly, C[SURF.get(t.get("surface"), "asphalt")]))
+        road_ways.append((line, w / 2, poly))
     elif hw == "cycleway":
         foot_shapes.append((poly, C[SURF.get(t.get("surface"), "cycle")] if t.get("surface") not in ("asphalt", None) else C["cycle"]))
     elif hw == "steps":
@@ -896,6 +898,21 @@ note("thin parts given their neighbour's wall:", n_thin, "of", len(_thin))
 json.dump(THIN_LOG, open(DBG / "thin_parts.json", "w"))
 
 note("OSM roof colours overruled by the ortho:", len(ROOF_OVERRULED), ROOF_OVERRULED[:8])
+# the ground under the roads, levelled where the DTM jumps along them (road_level.py): round the interchanges the bare
+# earth keeps pier footings, abutments and the decks crossing over a ramp, and the roads painted on them broke into 1-2 m
+# stairs and 5 m spikes. Not under buildings or on the water; under a bridge deck the ground may only drop (the deck
+# stands where it clears the ground). Before the soil, the retaining walls, the trees and the decks read g
+import road_level
+_under = np.zeros((D, W), np.uint8)
+burn(_under, [(p_, 1) for p_, _, _ in bridge_shapes] + [(geom, 1) for oid, typ, t, geom in osm.areas_with("man_made", ("bridge",))])
+_under = ndimage.binary_dilation(_under > 0, iterations=2)
+_g0 = g
+g, _lev, _st = road_level.level(g, dtm, BASE, road_ways, ~bmask & (gcol != C["water"]), _under)
+note("road ground levelled where the DTM jumps along the way:", _st["ways"], "ways,", _st["cells"], "road cells (",
+     _st["moved"], "moved),", _st["apron"], "apron cells eased; ground steps of 2 m+ along the ways",
+     road_level.steps(_g0, road_ways, CHUNK_INFO and CHUNK_INFO["core"]), "->",
+     road_level.steps(g, road_ways, CHUNK_INFO and CHUNK_INFO["core"]))
+del _under, _g0, _lev
 # the tallest a tree may be: East Portland's Douglas firs (Powell Butte) reach 55-60 m
 TREE_MAX = 75
 # room for buildings and for canopy: on Powell Butte the tallest things are firs on the highest ground, not roofs
