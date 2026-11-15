@@ -9,7 +9,11 @@ import { makeVoxelMaterial, type VoxelUniforms } from './voxelMaterial';
 // chunk. Four children replace their parent only once all four are in (no holes while they load); zooming out, the
 // children cover until the parent is back. Level-1 nodes bring their foliage tiles (trees and grass). Nodes not on
 // screen are freed oldest-first beyond BUDGET.
+// The tiles a view wants go with its area over ERR² (each level reaches s·pxPerM/ERR out, across the view's width),
+// so a 5K window wants several times what a laptop does and fills in that much slower. Beyond REF_AREA (CSS px) ERR
+// grows with the square root of the area: as many tiles as a 1080p screen, a little coarser in the distance.
 const BUDGET = 1400;
+const REF_AREA = 1920 * 1080;
 const KEEP_NEAR = 300; // metres: 1 m nodes this close to the focus keep their columns (ground height, label rays)
 
 type Key = [number, number, number];
@@ -113,7 +117,7 @@ export function installLod({ streamer: S, meta, camera, uniforms, focus, qs }: {
     camera.updateMatrixWorld();
     cam.copy(camera.position);
     frustum.setFromProjectionMatrix(pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    pxPerM = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    pxPerM = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)) / Math.sqrt(Math.max(1, innerWidth * innerHeight / REF_AREA));
     wanted.clear();
     const out: TileNode[] = [];
     for (const [s, tx, ty] of roots) visit(s, tx, ty, out);
