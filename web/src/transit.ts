@@ -29,10 +29,11 @@ interface Block { id: number; trips: Trip[]; start: number; end: number; cur: nu
 
 // body: a colour, or -1 for a streetcar (each half one of its pair of cab colours); stripe: a colour, or -1 for the
 // line's; rear: the stripe drawn as three slanted bands toward the back of each side (TriMet's 2019 scheme), else one
-// band along the side under the roof. A streetcar is two halves, so each cab end gets its own colour.
-interface Spec { cars: number; len: number; gap: number; w: number; h: number; body: number; band: number; stripe: number; rear: boolean; off: number; dwell: number }
+// band along the side under the roof. A streetcar is two halves, so each cab end gets its own colour. sign: a panel in
+// the line's colour on each end of the train, where its destination sign is (MAX lines all wear the same paint).
+interface Spec { cars: number; len: number; gap: number; w: number; h: number; body: number; band: number; stripe: number; rear: boolean; sign?: boolean; off: number; dwell: number }
 const SPEC: Record<Kind, Spec> = {
-  max: { cars: 2, len: 28, gap: 1.2, w: 2.65, h: 3.6, body: TRIMET_BLUE, band: TRIMET_BLUE_DARK, stripe: TRIMET_ORANGE, rear: true, off: 0, dwell: 20 },
+  max: { cars: 2, len: 28, gap: 1.2, w: 2.65, h: 3.6, body: TRIMET_BLUE, band: TRIMET_BLUE_DARK, stripe: TRIMET_ORANGE, rear: true, sign: true, off: 0, dwell: 20 },
   streetcar: { cars: 2, len: 10, gap: 0, w: 2.46, h: 3.4, body: -1, band: STREETCAR_SKIRT, stripe: STREETCAR_MOLDING, rear: false, off: 0, dwell: 18 },
   bus: { cars: 1, len: 12.2, gap: 0, w: 2.6, h: 3.1, body: TRIMET_BLUE, band: TRIMET_BLUE_DARK, stripe: TRIMET_ORANGE, rear: true, off: 1.8, dwell: 10 },
   bus60: { cars: 2, len: 8.9, gap: 0.6, w: 2.6, h: 3.1, body: FX_GREEN, band: FX_GREEN_DARK, stripe: TRIMET_BLUE, rear: true, off: 1.8, dwell: 14 },
@@ -136,7 +137,7 @@ export class Transit {
     // body, lower band, stripes (instance colours; up to three a section); windows (lit at night); roof gear
     const mats = [std({ color: 0xffffff }), std({ color: 0xffffff }), std({ color: 0xffffff }), this.winMat, std({ color: 0xcfd2d4, roughness: 0.6 })];
     mats.forEach((m, i) => {
-      const cap = i === 2 ? MAX_SECTIONS * STRIPES.length : MAX_SECTIONS;
+      const cap = i === 2 ? MAX_SECTIONS * (STRIPES.length + 1) : MAX_SECTIONS; // stripes, and a train's end signs
       const mesh = new THREE.InstancedMesh(unit, m, cap);
       if (i < 3) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       mesh.castShadow = i === 0;
@@ -269,6 +270,14 @@ export class Transit {
           } else if (ns < this.parts[2].instanceMatrix.count) {
             this.parts[2].setMatrixAt(ns, part.makeScale(W + 0.06, 0.07 * H + 0.05, L - 0.6).premultiply(lift.makeTranslation(0, 0.72 * H, 0)).premultiply(m));
             this.parts[2].setColorAt(ns++, c);
+          }
+          if (spec.sign) {
+            // the line's colour on the outer end of the first and last car: the destination sign over the cab window
+            for (const end of [k === 0 ? 1 : 0, k === spec.cars - 1 ? -1 : 0]) {
+              if (!end || ns >= this.parts[2].instanceMatrix.count) continue;
+              this.parts[2].setMatrixAt(ns, part.makeScale(W * 0.55, 0.32, 0.1).premultiply(lift.makeTranslation(0, 0.71 * H, end * (L / 2 + 0.03))).premultiply(m));
+              this.parts[2].setColorAt(ns++, col);
+            }
           }
           if (spec.body < 0) {
             const pair = streetcarPair(bl.id * 7 + 3); // the same car all day: the block's id picks it
