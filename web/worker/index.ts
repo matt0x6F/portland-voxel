@@ -134,6 +134,8 @@ async function weather(env: Env) {
   }
   const cloud = Math.max(rain || snow || fog ? 1 : 0, ...(o.cloudLayers ?? []).map((l) => CLOUD[l.amount] ?? 0));
   const cover = snow > 0 || (o.snowDepth?.value ?? 0) > 0 ? 1 : 0; // snow on the ground: while it snows, or when reported
-  return { at: o.timestamp, station: STATION, said: (o.textDescription || '').toLowerCase(), temp: o.temperature.value,
+  // the description is shown as is: kept to plain words (letters, spaces, a few marks), and short
+  const said = (o.textDescription || '').toLowerCase().replace(/[^a-z ,\-\/]/g, '').slice(0, 60).trim();
+  return { at: o.timestamp, station: STATION, said, temp: typeof o.temperature.value === 'number' ? o.temperature.value : null,
     w: { cloud, rain, snow, cover } };
 }

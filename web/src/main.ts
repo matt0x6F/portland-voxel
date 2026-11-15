@@ -21,7 +21,7 @@ import type { Kind, TrafficData } from './sim/types';
 import { TileStreamer } from './stream';
 import type { Facts, Label, Meta, Place, View } from './types';
 import { dateOf, dayOfYear, hourAt, portlandNow, solarNoon } from './sun';
-import { $, coarsePointer, dataUrl, ease, el, fetchJson, lerp } from './util';
+import { $, coarsePointer, dataUrl, ease, el, esc, fetchJson, lerp } from './util';
 import { pkinLight } from './sky';
 import { type Climate, Precip, typical, type Weather, WEATHERS } from './weather';
 import type { World } from './world';
@@ -175,7 +175,8 @@ function setWeather(name: string, now = false) {
   const t = name === 'typical' && climate ? typical(climate, daylight.day) : null;
   const lw = name === 'live' ? liveWeather : null;
   const to = lw?.w ?? t?.w ?? WEATHERS[name] ?? WEATHERS.clear;
-  bar.setWeather(name, lw ? [lw.said, lw.temp === null ? '' : `${Math.round(lw.temp)}°C`].filter(Boolean).join(', ') : t?.said ?? '');
+  // the mark goes into html (bar.setWeather): the observation's words are NWS's, escaped
+  bar.setWeather(name, lw ? esc([lw.said, lw.temp === null ? '' : `${Math.round(lw.temp)}°C`].filter(Boolean).join(', ')) : t?.said ?? '');
   fade = now ? null : { from: { ...daylight.weather }, to, t0: performance.now() };
   if (now) { daylight.weather = to; daylight.apply(daylight.hour); }
 }

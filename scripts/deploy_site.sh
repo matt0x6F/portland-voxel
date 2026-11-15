@@ -11,9 +11,13 @@
 # (SITE and DATA default to portland.ooo-yay.com and tiles.ooo-yay.com)
 #
 # The data sync uses rclone (brew install rclone) over R2's S3 API, with an R2 API token (Object Read & Write on the
-# bucket) from the environment, never from a file in the repo:
-#   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY   (dashboard: R2 > Manage API tokens)
-#   CLOUDFLARE_ACCOUNT_ID                    (npx wrangler whoami)
+# bucket), never from a file in the repo. Each value comes from the environment if set, else from where it is kept:
+#   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY   macOS Keychain, service portland-voxel-r2, accounts access-key-id and
+#                                            secret-access-key (dashboard: R2 > Manage API tokens)
+#   CLOUDFLARE_ACCOUNT_ID                    npx wrangler whoami (logged in)
+# To store the keys (each prompts for its value, so it stays out of the shell history):
+#   security add-generic-password -U -s portland-voxel-r2 -a access-key-id -w
+#   security add-generic-password -U -s portland-voxel-r2 -a secret-access-key -w
 # `rclone sync` uploads only what changed and deletes what the build no longer makes (an old transit feed's files).
 # One-time setup (bucket, its domain, CORS) is printed by `sh scripts/deploy_site.sh setup`.
 set -e
@@ -47,9 +51,14 @@ EOF
 fi
 
 if [ "$what" = data ] || [ "$what" = all ]; then
-  : "${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID (an R2 API token with Object Read & Write on $BUCKET)}"
-  : "${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY}"
-  : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID (npx wrangler whoami shows it)}"
+  keychain() { security find-generic-password -s portland-voxel-r2 -a "$1" -w 2>/dev/null || true; }
+  R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-$(keychain access-key-id)}
+  R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-$(keychain secret-access-key)}
+  CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-$( (cd web && npx wrangler whoami --json 2>/dev/null) | tr -d ' \n' |
+    sed -n 's/.*"accounts":\[{[^}]*"id":"\([0-9a-f]\{32\}\)".*/\1/p')}
+  : "${R2_ACCESS_KEY_ID:?no R2 access key: set R2_ACCESS_KEY_ID, or store it in the Keychain (see the top of this script)}"
+  : "${R2_SECRET_ACCESS_KEY:?no R2 secret: set R2_SECRET_ACCESS_KEY, or store it in the Keychain (see the top of this script)}"
+  : "${CLOUDFLARE_ACCOUNT_ID:?no account id: set CLOUDFLARE_ACCOUNT_ID, or log in with npx wrangler login}"
   export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_ACL=private \
     RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
     RCLONE_CONFIG_R2_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true
@@ -62,10 +71,12 @@ if [ "$what" = data ] || [ "$what" = all ]; then
   fi
   rclone lsf "r2:$BUCKET" --max-depth 1 >/dev/null 2>&1 || {
     echo "R2 refused these keys for bucket $BUCKET: check the token has Object Read & Write on it"; exit 1; }
-  # tiles change only with a rebuild: a day in browsers; the rest (meta, places, streets, transit) an hour
-  rclone sync web/public/data/tiles "r2:$BUCKET/tiles" --transfers 64 --checkers 64 --fast-list --progress \
+  # tiles change only with a rebuild: a day in browsers; the rest (meta, places, streets, transit) an hour.
+  # --copy-links: a data folder made of links to another checkout's files (a worktree) uploads what they point to;
+  # without it rclone skips links, and sync would then delete those files from the bucket
+  rclone sync web/public/data/tiles "r2:$BUCKET/tiles" --copy-links --transfers 64 --checkers 64 --fast-list --progress \
     --header-upload "Cache-Control: public, max-age=86400" --header-upload "Content-Type: application/octet-stream"
-  rclone sync web/public/data "r2:$BUCKET" --exclude "tiles/**" --transfers 16 --fast-list --progress \
+  rclone sync web/public/data "r2:$BUCKET" --exclude "tiles/**" --copy-links --transfers 16 --fast-list --progress \
     --header-upload "Cache-Control: public, max-age=3600"
 fi
 
