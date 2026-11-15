@@ -29,11 +29,11 @@ N = 128
 LEVELS = (1, 2, 4, 8)
 
 
-def downsample(vol, s, face_ids=()):
+def downsample(vol, s, face_ids=(), need=None):
     H, D, W = vol.shape
     Hs, Ds, Ws = -(-H // s), -(-D // s), -(-W // s)
     out = np.zeros((Hs, Ds, Ws), np.uint16)
-    need = max(2, (s ** 3 * 3) // 8) if s == 2 else s ** 3 // 4
+    need = need or (max(2, (s ** 3 * 3) // 8) if s == 2 else s ** 3 // 4)
     band = max(1, 256 // s)  # block rows per pass: bounded memory on the 4 x 3 km volume
     for rb in range(0, Ds, band):
         r0, r1 = rb * s, min((rb + band) * s, D)
@@ -283,3 +283,81 @@ def export_region(vol, g, out, box, note, keep_ids=(), skip_ids=(), face_ids=(),
                     fh.write(blob)
                 n += 1
     note(f"tiles: {n} nodes rewritten over rows {R0}-{R1}, cols {C0}-{C1}")
+
+
+COARSE = (16, 32)
+
+
+def read_node(path):
+    """A node file -> counts (S*S,), ground (S, S), runs (n, 3), S = N + 2 (apron included); detail is left out."""
+    S = N + 2
+    b = gzip.decompress(path.read_bytes())
+    counts = np.frombuffer(b, np.uint16, S * S)
+    ground = np.frombuffer(b, np.uint8, S * S, S * S * 2).reshape(S, S)
+    runs = np.frombuffer(b, np.uint16, 3 * int(counts.sum(dtype=np.int64)), S * S * 3).reshape(-1, 3)
+    return counts, ground, runs
+
+
+def export_coarse(out, W, D, chunks, note, base=8):
+    """Levels coarser than the chunks' (COARSE: 16 and 32 m cells) over the whole city, from the `base` level's nodes
+    in out/{base}/. Zoomed out, the city at 8 m is ~560 nodes and 16 M quads (25 fps on an M-series Mac), its cells a
+    fraction of a pixel; at 32 m it is ~50 nodes and a tenth of the quads. A 32 m node spans 4096 m, a whole chunk,
+    so these are built here on the merged city (scripts/merge_chunks.py) rather than per chunk.
+    The rule is the one from 1 m: a cell is solid when a quarter of its base blocks are, coloured by the topmost.
+    No detail voxels (a 1 m line in a 16 m cell is under a tenth of a pixel). Only nodes over a built chunk are
+    written, like the viewer asks for (web/src/lod.ts: built). Returns ([dict(s, nx, ny)], bytes written)."""
+    S, Wb, Db = N + 2, -(-W // base), -(-D // base)
+    nodes = []
+    for f in sorted((out / str(base)).glob("*_*.bin")):
+        tx, ty = map(int, f.stem.split("_"))
+        nodes.append((tx, ty, *read_node(f)))
+    Hb = max((int((r[:, 0] + r[:, 1]).max()) for *_, r in nodes if len(r)), default=1)
+    vol = np.zeros((Hb, Db, Wb), np.uint16)
+    g = np.zeros((Db, Wb), np.uint8)
+    for tx, ty, counts, ground, runs in nodes:
+        col = np.repeat(np.arange(S * S), counts)
+        r, c = col // S - 1 + ty * N, col % S - 1 + tx * N  # the apron is the neighbour's: inner columns only
+        k = (col // S >= 1) & (col // S <= N) & (col % S >= 1) & (col % S <= N) & (r < Db) & (c < Wb)
+        r, c, run = r[k], c[k], runs[k]
+        ln = run[:, 1].astype(np.int64)
+        i = np.repeat(np.arange(len(run)), ln)
+        z = run[i, 0] + (np.arange(len(i)) - np.repeat(np.cumsum(ln) - ln, ln))
+        vol[z, r[i], c[i]] = run[i, 2]
+        gr = ground[1:N + 1, 1:N + 1]
+        r0, c0 = ty * N, tx * N
+        g[r0:r0 + N, c0:c0 + N] = gr[:max(0, min(N, Db - r0)), :max(0, min(N, Wb - c0))]
+    note(f"coarse tiles: the {base} m level, {len(nodes)} nodes, as {Hb} x {Db} x {Wb} cells")
+    levels, tot = [], 0
+    for s in COARSE:
+        f = s // base
+        vs = downsample(vol, f, need=f ** 3 // 4)
+        gs = g[::f, ::f]
+        Hs, Ds, Ws = vs.shape
+        span = N * s
+        nx, ny = -(-W // span), -(-D // span)
+        (out / str(s)).mkdir(parents=True, exist_ok=True)
+        n = size = runs_n = 0
+        for ty in range(ny):
+            for tx in range(nx):
+                x0, y0 = tx * span, ty * span
+                if not any(x0 < x + w and x0 + span > x and y0 < y + h and y0 + span > y for x, y, w, h in chunks):
+                    continue
+                r0, c0 = ty * N - 1, tx * N - 1
+                win = np.zeros((Hs, S, S), np.uint16)
+                gw = np.zeros((S, S), np.uint8)
+                rr0, rr1, cc0, cc1 = max(r0, 0), min(r0 + S, Ds), max(c0, 0), min(c0 + S, Ws)
+                if rr0 < rr1 and cc0 < cc1:
+                    win[:, rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = vs[:, rr0:rr1, cc0:cc1]
+                    gw[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = gs[rr0:rr1, cc0:cc1]
+                top = int(np.nonzero(win.reshape(Hs, -1).any(1))[0].max()) + 1 if win.any() else 1
+                counts, runs = column_runs(win[:top])
+                with gzip.GzipFile(out / str(s) / f"{tx}_{ty}.bin", "wb", compresslevel=9, mtime=0) as fh:
+                    fh.write(counts.tobytes() + gw.tobytes() + runs.tobytes())
+                size += (out / str(s) / f"{tx}_{ty}.bin").stat().st_size
+                n += 1
+                runs_n += len(runs)
+        levels.append(dict(s=s, nx=nx, ny=ny))
+        tot += size
+        note(f"tiles level {s}: {n} of {nx}x{ny} nodes, {runs_n} runs, {size / 2 ** 20:.1f} MB gz")
+        del vs
+    return levels, tot

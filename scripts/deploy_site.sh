@@ -11,13 +11,11 @@
 # (SITE and DATA default to portland.ooo-yay.com and tiles.ooo-yay.com)
 #
 # The data sync uses rclone (brew install rclone) over R2's S3 API, with an R2 API token (Object Read & Write on the
-# bucket), never from a file in the repo. Each value comes from the environment if set, else from where it is kept:
-#   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY   macOS Keychain, service portland-voxel-r2, accounts access-key-id and
-#                                            secret-access-key (dashboard: R2 > Manage API tokens)
-#   CLOUDFLARE_ACCOUNT_ID                    npx wrangler whoami (logged in)
-# To store the keys (each prompts for its value, so it stays out of the shell history):
-#   security add-generic-password -U -s portland-voxel-r2 -a access-key-id -w
-#   security add-generic-password -U -s portland-voxel-r2 -a secret-access-key -w
+# bucket), never from a file in the repo: from the environment if set, else from the macOS Keychain, where
+# `sh scripts/deploy_site.sh keys` stores them once (hidden prompts). Wrangler can't do the sync itself (it puts one
+# object at a time and can't list a bucket) and its login can't mint S3 keys, but it does give the account:
+#   R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY   (dashboard: R2 > Manage API tokens; Keychain item "portland-voxel-r2")
+#   CLOUDFLARE_ACCOUNT_ID                    (else the one account `npx wrangler whoami` is logged in to)
 # `rclone sync` uploads only what changed and deletes what the build no longer makes (an old transit feed's files).
 # One-time setup (bucket, its domain, CORS) is printed by `sh scripts/deploy_site.sh setup`.
 set -e
@@ -26,6 +24,15 @@ SITE=${SITE:-portland.ooo-yay.com}  # the site (also the Worker's custom domain 
 DATA=${DATA:-tiles.ooo-yay.com}     # the data: the R2 bucket's custom domain
 BUCKET=${BUCKET:-portland-voxel-data}
 what=${1:-all}
+KC=portland-voxel-r2  # the Keychain item (service) holding the R2 keys, as accounts access-key-id and secret-access-key
+
+if [ "$what" = keys ]; then  # one-time: the R2 keys into the Keychain, typed at hidden prompts (each asked twice)
+  echo "R2 > Manage API tokens: first the Access Key ID (32 characters), then the Secret Access Key (64)"
+  security add-generic-password -U -s "$KC" -l "$KC" -a access-key-id -w
+  security add-generic-password -U -s "$KC" -l "$KC" -a secret-access-key -w
+  echo "stored in the Keychain as \"$KC\""
+  exit 0
+fi
 
 if [ "$what" = setup ]; then
   cat <<EOF
@@ -51,14 +58,15 @@ EOF
 fi
 
 if [ "$what" = data ] || [ "$what" = all ]; then
-  keychain() { security find-generic-password -s portland-voxel-r2 -a "$1" -w 2>/dev/null || true; }
-  R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-$(keychain access-key-id)}
-  R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-$(keychain secret-access-key)}
-  CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-$( (cd web && npx wrangler whoami --json 2>/dev/null) | tr -d ' \n' |
-    sed -n 's/.*"accounts":\[{[^}]*"id":"\([0-9a-f]\{32\}\)".*/\1/p')}
-  : "${R2_ACCESS_KEY_ID:?no R2 access key: set R2_ACCESS_KEY_ID, or store it in the Keychain (see the top of this script)}"
-  : "${R2_SECRET_ACCESS_KEY:?no R2 secret: set R2_SECRET_ACCESS_KEY, or store it in the Keychain (see the top of this script)}"
-  : "${CLOUDFLARE_ACCOUNT_ID:?no account id: set CLOUDFLARE_ACCOUNT_ID, or log in with npx wrangler login}"
+  kc() { security find-generic-password -s "$KC" -a "$1" -w 2>/dev/null || true; }
+  R2_ACCESS_KEY_ID=${R2_ACCESS_KEY_ID:-$(kc access-key-id)}
+  R2_SECRET_ACCESS_KEY=${R2_SECRET_ACCESS_KEY:-$(kc secret-access-key)}
+  CLOUDFLARE_ACCOUNT_ID=${CLOUDFLARE_ACCOUNT_ID:-$( (cd web && npx wrangler whoami --json 2>/dev/null) | node -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try { const a = JSON.parse(s).accounts || []; if (a.length === 1) console.log(a[0].id); } catch {} });' || true)}
+  : "${R2_ACCESS_KEY_ID:?no R2 keys: store them once with sh scripts/deploy_site.sh keys (or set R2_ACCESS_KEY_ID)}"
+  : "${R2_SECRET_ACCESS_KEY:?no R2 secret: store it once with sh scripts/deploy_site.sh keys (or set R2_SECRET_ACCESS_KEY)}"
+  : "${CLOUDFLARE_ACCOUNT_ID:?set CLOUDFLARE_ACCOUNT_ID (wrangler is not logged in to exactly one account: npx wrangler login)}"
   export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare RCLONE_CONFIG_R2_ACL=private \
     RCLONE_CONFIG_R2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
     RCLONE_CONFIG_R2_ENDPOINT="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true

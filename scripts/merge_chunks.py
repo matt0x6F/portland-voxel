@@ -1,15 +1,19 @@
 """Join the built chunks (data/chunks/<name>/part.json, places.json) into the citywide viewer meta.
 
 The tiles are already in place: voxelize.py wrote each chunk's nodes into web/public/data/tiles under their city
-indices. This writes web/public/data/meta.json (the city grid, the shared palette, every chunk's lamps, labels,
-camera presets and trams, and `chunks`: the built rectangles, which tell the viewer to use its streaming LOD engine
-and which nodes exist) and web/public/data/places.json (the search index).
+indices. Their levels coarser than a chunk's (16 and 32 m, for the city zoomed out) are built here from its 8 m
+nodes (scripts/tiles.py: export_coarse), so a rebuilt chunk shows in them once this runs again. This writes
+web/public/data/meta.json (the city grid, the shared palette, every chunk's lamps, labels, camera presets and trams,
+and `chunks`: the built rectangles, which tell the viewer to use its streaming LOD engine and which nodes exist) and
+web/public/data/places.json (the search index).
 
 usage: PYTHONPATH=scripts uv run python scripts/merge_chunks.py
 """
 import json
 import math
 from pathlib import Path
+
+import tiles
 
 RAW, CHUNKS, OUT = Path("data/raw"), Path("data/chunks"), Path("web/public/data")
 N = 128
@@ -49,11 +53,13 @@ def main():
             if k not in places or r[4] > places[k][4]:
                 places[k] = r
 
+    chunks = [p["core"] for p in parts]
+    coarse, coarse_bytes = tiles.export_coarse(OUT / "tiles", W, D, chunks, print)
     meta = dict(
         W=W, D=D, H=max(p["top"] for p in parts) + 8, base=parts[0]["base"] - parts[0]["dz"],
-        tiles=dict(N=N, levels=[dict(s=s, nx=-(-W // (N * s)), ny=-(-D // (N * s))) for s in LEVELS],
-                   bytes=sum(p["tiles"]["bytes"] for p in parts)),
-        chunks=[p["core"] for p in parts],
+        tiles=dict(N=N, levels=[dict(s=s, nx=-(-W // (N * s)), ny=-(-D // (N * s))) for s in LEVELS] + coarse,
+                   bytes=sum(p["tiles"]["bytes"] for p in parts) + coarse_bytes),
+        chunks=chunks,
         center=[grid["cx"], grid["cy"]], theta_deg=math.degrees(grid["theta"]), crs=f"EPSG:{grid['epsg']}",
         palette=palette, lamps=[l for p in parts for l in p["lamps"]], jets=[j for p in parts for j in p["jets"]],
         floods=[], labels=labels, views=views, trams=[t for p in parts for t in p["trams"]], sources=parts[0]["sources"],
