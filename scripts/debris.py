@@ -1,4 +1,4 @@
-"""Floating debris: small clumps of voxels hanging in the air (voxelize.py, patch.py)."""
+"""Floating debris: small clumps of voxels hanging in the air (voxelize.py)."""
 import json
 from pathlib import Path
 
@@ -8,7 +8,7 @@ from scipy import ndimage
 DBG = Path("data/debug")  # voxelize.py points this at its own AOI / chunk folder
 
 
-def drop_debris(vol, g, keep_ids, note, max_size=100, B=256, M=24, box=None):  # the stadium hub (135) stays
+def drop_debris(vol, g, keep_ids, note, max_size=100, B=256, M=24):
     """Delete small clumps of voxels that touch neither the ground nor anything that does (LiDAR returns off cranes,
     wires and canopy frames, leftovers of part cuts): 3D components (26-connected), per block with a margin; a clump is
     debris if it is smaller than max_size voxels, its lowest voxel is 2 m or more above the ground there, and it does
@@ -17,9 +17,8 @@ def drop_debris(vol, g, keep_ids, note, max_size=100, B=256, M=24, box=None):  #
     n = nv = 0
     big = []
     st = ndimage.generate_binary_structure(3, 3)  # 26-connected: diagonal cables and wires are chains of corner-touching voxels
-    R0, R1, C0, C1 = box or (0, Dd, 0, Ww)  # box: only the blocks over these rows / columns (patch.py)
-    for r0 in range(R0 - R0 % B, R1, B):
-        for c0 in range(C0 - C0 % B, C1, B):
+    for r0 in range(0, Dd, B):
+        for c0 in range(0, Ww, B):
             ra, rb, ca, cb = max(0, r0 - M), min(Dd, r0 + B + M), max(0, c0 - M), min(Ww, c0 + B + M)
             sub = vol[:, ra:rb, ca:cb]
             occ = sub != 0
@@ -52,9 +51,8 @@ def drop_debris(vol, g, keep_ids, note, max_size=100, B=256, M=24, box=None):  #
                 sub[zi, ri, ci] = 0
                 n += 1; nv += len(zi)
     note(f"floating debris removed: {n} clumps, {nv} voxels; {len(big)} bigger floating clumps listed")
-    if box is None:
-        DBG.mkdir(parents=True, exist_ok=True)
-        json.dump(sorted(big, key=lambda b: -b["n"]), open(DBG / "floating.json", "w"))
+    DBG.mkdir(parents=True, exist_ok=True)
+    json.dump(sorted(big, key=lambda b: -b["n"]), open(DBG / "floating.json", "w"))
 
 
 LOG = []  # every fill and set of posts the support pass made (data/debug/supports.json)
@@ -118,8 +116,8 @@ def support_floating(vol, g, pal, bkind, note, trunk_id, post_id, trunk_ok=None,
             if len(s["cells"]) <= 8:
                 s["cells"] |= set(((rr[idx] + r0) * Ww + cc[idx]).tolist()[:64])
             s["leaf"] += int(np.isin(m, (3,)).sum() + (v[idx] == trunk_id).sum())
-            # building stuff only: walls, glass, roofs, concrete, PKiN stone, cladding, signs -- not plain solids or
-            # metal (cable stays, trunks, fences, masts), which must never be propped up on posts
+            # building stuff only: walls, glass, roofs, concrete, material 7 (no longer drawn), cladding, signs -- not
+            # plain solids or metal (cable stays, trunks, fences, masts), which must never be propped up on posts
             s["bld"] += int(np.isin(m, (1, 2, 7, 12, 13, 15, 16, 18, 19, 20, 21)).sum())
             # the trunk goes under the lowest leaf over soft ground (not into a road or a path), if there is any
             okv = trunk_ok[rr[idx] + r0, cc[idx]] if trunk_ok is not None else np.ones(len(idx), bool)

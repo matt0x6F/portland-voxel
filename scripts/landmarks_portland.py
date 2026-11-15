@@ -1,9 +1,9 @@
-"""East Portland's stand-in for landmarks.py (Warsaw's hand-built palaces, bridges and facades).
+"""Portland's curated landmarks: voxelize.py imports this module as `landmarks` and calls its hooks.
 
-voxelize.py calls the same hooks; here most are no-ops, and the curated part is the green space: every named park,
-nature park, garden, urban farm, golf course and natural area in the AOI becomes a label sized by its acreage, and the
-biggest get camera presets. East Portland's street-tree canopy is the city's thinnest (~20% against 45-56% west of the
-river), but it holds Powell Butte, Johnson Creek, Leach Botanical Garden and Zenger Farm: the map should show both.
+Most hooks are no-ops, and the curated part is the green space: every named park, nature park, garden, urban farm,
+golf course and natural area in the AOI becomes a label sized by its acreage, and the biggest get camera presets.
+East Portland's street-tree canopy is the city's thinnest (~20% against 45-56% west of the river), but it holds
+Powell Butte, Johnson Creek, Leach Botanical Garden and Zenger Farm: the map should show both.
 """
 import math
 
@@ -12,9 +12,10 @@ from shapely.geometry import Polygon
 
 from aoi import CHUNK_INFO, D, W
 
+# material ids as in voxelize.py and the viewer's shader; 7 (Warsaw's palace stone) is no longer drawn, but keeps its
+# number so the others keep theirs
 MAT_IDS = {"solid": 0, "wall": 1, "glass": 2, "metal": 6, "pkin": 7, "grass": 8, "roof": 12, "concrete": 13,
            "bronze_grid": 15, "sign": 16, "sign_band": 18, "ribbon": 19, "classic": 20, "window": 21, "tenement": 22}
-LABELS, EXTRA_LABELS, OVERRIDES = {}, {}, {}
 DECK = None   # set by voxelize.py
 PIERS = []    # set by voxelize.py
 
@@ -62,12 +63,8 @@ def apply_stripes(vol, g, bmask, pal, osm, cells_of, note):
     return []  # floods
 
 
-def jazdow_houses(osm):
-    return []
-
-
 def small_tree(vol, g, r, c, h, leaves, trunk, height=None):
-    """A young street tree: a clear trunk to ~40% of its height and a narrow, airy crown (same as Warsaw's)."""
+    """A young street tree: a clear trunk to ~40% of its height and a narrow, airy crown."""
     H = int(height or 7 + h % 3)
     z0 = int(g[r, c])
     tr = max(3, int(H * 0.42))

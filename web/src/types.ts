@@ -54,13 +54,6 @@ export interface Meta {
   chunks?: [number, number, number, number][];
 }
 
-export interface FloodInfo {
-  lidar_cm: number;
-  base: number;
-  surface0: number;
-  fall: number;
-}
-
 export interface Zones {
   blocks: number[][];
   buildings: number[][];

@@ -1,5 +1,6 @@
-"""Lit windows at night, from counts on dated Commons photos (scripts/window_photos.py; each facade counted by eye:
-windows visible, windows lit, type, pattern, colour of the light), into what the viewer draws.
+"""Lit windows at night, from counts on dated Commons night photos of Warsaw (the upstream project's survey; each
+facade counted by eye: windows visible, windows lit, type, pattern, colour of the light), into what the viewer draws.
+Portland has no survey of its own yet, so these measurements stand in.
 
 Per building type:
   med[daytype][bin]: median share of lit windows for weekdays and weekends, in five clock-time bins (16-17, 18-19, 20-21,

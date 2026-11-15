@@ -1,6 +1,6 @@
 """OSM (Overpass `out geom`) parsing into shapely geometries in grid coordinates.
 
-Grid coordinates: the rotated, PKiN-centred grid defined in aoi.py.
+Grid coordinates: the rotated grid defined in aoi.py.
 """
 import json
 
