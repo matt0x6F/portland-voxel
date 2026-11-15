@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { LiveVehicles } from './live';
 import { dataUrl, fetchJson, hash } from './util';
 
 // TriMet on its timetable (scripts/transit.py): every MAX train, streetcar, bus and aerial tram cabin where the
@@ -10,16 +11,20 @@ import { dataUrl, fetchJson, hash } from './util';
 // Each date plays its own service (a holiday its reduced timetable); past the feed's end, a sample day of its kind.
 // Up close, over the map's fine detail, each vehicle is drawn whole; farther off, as a marker in its line's colour
 // a few pixels across, so the citywide view shows the whole network moving.
+// On the live clock, TriMet's vehicle feed (worker/index.ts, via src/live.ts) says how late each block's vehicle runs:
+// the block plays its timetable that much behind (or ahead), so a late bus is where the timetable put it minutes ago.
+// A new delay is eased in (the vehicle runs a little slower or faster for a while) rather than jumped to; blocks the
+// feed doesn't mention keep to the timetable.
 
 type Kind = 'max' | 'streetcar' | 'bus' | 'bus60' | 'wes' | 'aerial';
-type Net = { routes: [string, string, Kind, string][]; shapes: number[][] };
+type Net = { routes: [string, string, Kind, string, number?][]; shapes: number[][] }; // [.., TriMet route_id] (newer builds)
 type DayData = { dates: string[]; trips: number[][] };
 type DayType = 'weekday' | 'saturday' | 'sunday';
 type Index = { dates: Record<string, string>; fallback: Record<DayType, string>; end: string };
 
 interface Shape { x: Float32Array; y: Float32Array; z: Float32Array; s: Float32Array }
 interface Trip { route: number; shape: number; arr: Float64Array; dep: Float64Array; s: Float64Array; start: number; end: number; id: number }
-interface Block { trips: Trip[]; start: number; end: number; cur: number; kind: Kind }
+interface Block { id: number; trips: Trip[]; start: number; end: number; cur: number; kind: Kind; off: number } // off: s behind (-) the timetable, NaN: none yet
 
 interface Spec { cars: number; len: number; gap: number; w: number; h: number; body: number; band: number; off: number; dwell: number }
 const SPEC: Record<Kind, Spec> = {
@@ -31,6 +36,9 @@ const SPEC: Record<Kind, Spec> = {
   aerial: { cars: 1, len: 8.5, gap: 0, w: 4.2, h: 3.4, body: 0xd5dadd, band: 0x5d6266, off: 0, dwell: 30 },
 };
 const MAX_SECTIONS = 1500, MAX_MARKERS = 2500, REACH = 5000, LAYOVER = 3600, NEAR = 250;
+const EASE = 0.25;  // s per s: how fast a changed delay is taken up (the vehicle runs 25% slower or faster meanwhile)
+const JUMP = 600;   // s: a change of delay bigger than this is jumped to, not eased in
+const FRESH = 120e3; // ms: a live feed older than this is dropped, and the vehicles go back to the timetable
 const MARK_PX = 5; // a far vehicle's marker, pixels across (rail half as big again; a cube seen aslant looks ~1.5x)
 const DAYS: DayType[] = ['sunday', 'weekday', 'weekday', 'weekday', 'weekday', 'weekday', 'saturday'];
 
@@ -57,9 +65,9 @@ function decodeDay(data: DayData, routes: Net['routes']): Block[] {
     if (!blocks.has(r[2])) blocks.set(r[2], []);
     blocks.get(r[2])!.push(t);
   });
-  return [...blocks.values()].map((trips) => {
+  return [...blocks.entries()].map(([id, trips]) => {
     trips.sort((a, b) => a.start - b.start);
-    return { trips, start: trips[0].start, end: trips[trips.length - 1].end, cur: 0, kind: routes[trips[0].route][2] };
+    return { id, trips, start: trips[0].start, end: trips[trips.length - 1].end, cur: 0, kind: routes[trips[0].route][2], off: NaN };
   });
 }
 
@@ -101,13 +109,21 @@ export class Transit {
   private day = 1;
   private secs = 12 * 3600;
   private wall = performance.now(); // the clock runs on real time, not the frame step (capped for animation)
+  private liveClock = false;
+  private delays = new Map<number, number>(); // TriMet block -> its vehicle's delay, s (negative: late)
+  private liveAt = 0;  // ms epoch: the feed's time
   fine: (x: number, z: number) => boolean = () => true;
   shown = 0;
   marked = 0;
+  /** built with TriMet's block numbers (scripts/transit.py): an older build's blocks can't be matched to the feed */
+  readonly canGoLive: boolean;
+  /** vehicles placed by a live delay at the last frame */
+  onLive = 0;
 
   constructor(net: Net, index: Index, scene: THREE.Scene) {
     this.index = index;
     this.routes = net.routes;
+    this.canGoLive = net.routes.every((r) => typeof r[4] === 'number');
     this.shapes = net.shapes.map(decodeShape);
     this.colours = net.routes.map((r) => new THREE.Color(r[3]));
     const unit = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
@@ -138,6 +154,25 @@ export class Transit {
     this.wall = performance.now();
   }
 
+  /** whether the clock follows Portland's now: live delays apply only then */
+  setLiveClock(on: boolean) {
+    if (on === this.liveClock) return;
+    this.liveClock = on;
+    this.forget();
+  }
+
+  /** the latest live feed, or null when a poll failed (the last feed is kept until it is FRESH no more) */
+  setLive(data: LiveVehicles | null) {
+    if (!data) return;
+    this.liveAt = data.at;
+    this.delays = new Map(data.v.map((v) => [v[0], v[1]]));
+  }
+
+  // back to the timetable: the next delay a block gets is taken at once
+  private forget() {
+    for (const b of this.days.values()) if (b !== 'loading') for (const bl of b) bl.off = NaN;
+  }
+
   private blocksFor(file: string) {
     const b = this.days.get(file);
     if (b === undefined) {
@@ -158,9 +193,12 @@ export class Transit {
   }
 
   update(camera: THREE.PerspectiveCamera, night: number) {
-    const now = performance.now();
+    const now = performance.now(), dt = Math.min(1, (now - this.wall) / 1000);
     this.secs += (now - this.wall) / 1000;
     this.wall = now;
+    const liveOn = this.liveClock && this.canGoLive && Date.now() - this.liveAt < FRESH;
+    if (!liveOn && this.delays.size) { this.delays.clear(); this.forget(); }
+    let onLive = 0;
     if (this.secs >= 86400) { this.secs -= 86400; this.day++; }
     const m = new THREE.Matrix4(), part = new THREE.Matrix4(), lift = new THREE.Matrix4(), pos = new THREE.Vector3(), q = new THREE.Quaternion(), qp = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0), side = new THREE.Vector3(1, 0, 0), sc = new THREE.Vector3(), c = new THREE.Color();
@@ -172,9 +210,16 @@ export class Transit {
       const blocks = this.blocksFor(this.fileFor(day));
       if (!blocks) continue;
       for (const bl of blocks) {
-        if (t < bl.start || t > bl.end) continue;
-        const pose = this.where(bl, t);
+        const d = liveOn ? this.delays.get(bl.id) : undefined;
+        if (d !== undefined) {
+          const gap = d - (Number.isNaN(bl.off) ? 0 : bl.off);
+          bl.off = Number.isNaN(bl.off) || Math.abs(gap) > JUMP ? d : bl.off + Math.max(-EASE * dt, Math.min(EASE * dt, gap));
+        }
+        const tb = t + (Number.isNaN(bl.off) ? 0 : bl.off);
+        if (tb < bl.start || tb > bl.end) continue;
+        const pose = this.where(bl, tb);
         if (!pose) continue;
+        if (d !== undefined) onLive++;
         const sh = this.shapes[pose.trip.shape], spec = SPEC[bl.kind];
         sample(sh, pose.s, a);
         if (a.hidden) continue;
@@ -223,6 +268,7 @@ export class Transit {
     this.winMat.emissiveIntensity = night * 1.4;
     this.shown = n;
     this.marked = nm;
+    this.onLive = onLive;
   }
 
   // where a block's vehicle is at t: on a trip (between stops, or standing at one), at a terminus between two trips

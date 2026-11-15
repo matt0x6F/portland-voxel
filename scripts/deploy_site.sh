@@ -1,5 +1,6 @@
 #!/bin/sh
-# Publish Portland in voxels on Cloudflare: the app (web/, ~2 MB) as a Worker's static assets on SITE, the map's data
+# Publish Portland in voxels on Cloudflare: the app (web/, ~2 MB) as a Worker's static assets on SITE (with the live data
+# under /api/: web/worker/index.ts), the map's data
 # (web/public/data: ~1.1 GB, ~83,000 files, almost all tiles) in an R2 bucket served on DATA. Too many files for a
 # Worker's assets (20,000 free / 100,000 paid) or GitHub Pages (1 GB); R2 has no egress fees, and with a custom domain
 # Cloudflare's cache serves repeat requests without touching the bucket.
@@ -28,6 +29,7 @@ one-time setup (wrangler, logged in):
   npx wrangler r2 bucket create $BUCKET --location wnam
   npx wrangler r2 bucket domain add $BUCKET --domain $DATA --zone-id <the zone's id>
   npx wrangler r2 bucket cors set $BUCKET --file scripts/r2-cors.json   (after: SITE=$SITE sh scripts/deploy_site.sh cors)
+  (cd web && npx wrangler secret put TRIMET_APPID)   (the live vehicles: an AppID from developer.trimet.org/appid)
 EOF
   exit 0
 fi

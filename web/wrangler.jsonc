@@ -1,9 +1,13 @@
 {
-  // The app only (index.html, the scripts, preview.jpg): the map's data is in R2 on its own domain
-  // (scripts/deploy_site.sh, VITE_DATA_URL). Deploy with `sh scripts/deploy_site.sh app`.
+  // The app (index.html, the scripts, preview.jpg) as static assets, and worker/index.ts for the live data under /api/
+  // only: every other request is an asset, served without running the script. The map's data is in R2 on its own
+  // domain (scripts/deploy_site.sh, VITE_DATA_URL). Deploy with `sh scripts/deploy_site.sh app`.
+  // Secret, set once: `npx wrangler secret put TRIMET_APPID` (developer.trimet.org/appid); locally, web/.dev.vars.
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "portland-voxel",
   "compatibility_date": "2026-11-01",
-  "assets": { "directory": "./dist" },
+  "main": "worker/index.ts",
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "vars": { "NWS_CONTACT": "https://portland.ooo-yay.com" },
   "routes": [{ "pattern": "portland.ooo-yay.com", "custom_domain": true }]
 }

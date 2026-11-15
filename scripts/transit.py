@@ -1,7 +1,8 @@
 """TriMet on its timetable: every MAX train, streetcar, bus and the aerial tram that runs in the built city, for the
-viewer to move by the clock (web/src/transit.ts). No live feed: the published schedule (GTFS static) says where each
+viewer to move by the clock (web/src/transit.ts). The published schedule (GTFS static) says where each
 vehicle is at any minute, and each block -- one vehicle's day, its trips back to back -- is one vehicle, so a train
-reaching its terminus waits out its layover and leaves again the other way.
+reaching its terminus waits out its layover and leaves again the other way. On the live clock the viewer shifts each
+block by the delay TriMet's vehicle feed reports for it (worker/index.ts), matched by block_id.
 
 Input: data/raw/gtfs/trimet.zip (https://developer.trimet.org/schedule/gtfs.zip, no key), the Oregon OSM extract
 (bridges and tunnels), the built chunks' ground (scripts/cityground.py) and lidar DSM (bridge decks).
@@ -15,12 +16,13 @@ and running the same way, on the deck (from the lidar surface: see deck()); alon
 hidden, as outside the built city.
 
 Output web/public/data/transit/
-  net.json   {routes: [[name, long name, kind, colour]], shapes: [[x, y, z, s, dx, dy, dz, ds, ...]]}
+  net.json   {routes: [[name, long name, kind, colour, route_id]], shapes: [[x, y, z, s, dx, dy, dz, ds, ...]]}
              city decimetres, deltas after the first vertex; s = metres x 10 along the route's true shape (the
              vertices are simplified, the distances are not); z = HIDDEN where nothing is drawn
   index.json {dates: {"2026-11-26": "s3", ...}, fallback: {weekday, saturday, sunday: file}, end: last date}
   s<n>.json  {dates: [...], trips: [[route, shape, block, t0, s0, dwell0, dt1, ds1, dwell1, ...]]}: seconds after the
-             service day's midnight (past 24 h after midnight), s in decimetres; dt from the previous stop's departure
+             service day's midnight (past 24 h after midnight), s in decimetres; dt from the previous stop's departure;
+             block = TriMet's block_id (as in its live vehicle feed), or negative where a trip has none
 
 usage: PYTHONPATH=scripts uv run --with osmium --with pandas python scripts/transit.py
 """
@@ -102,7 +104,8 @@ def kind_of(r):
 
 R = {r.route_id: i for i, r in enumerate(routes.itertuples())}
 route_rows = [[r.route_short_name or r.route_long_name.replace("Portland Streetcar - ", ""), r.route_long_name,
-               kind_of(r), "#" + (r.route_color or "1359AE")] for r in routes.itertuples()]
+               kind_of(r), "#" + (r.route_color or "1359AE"), int(r.route_id) if r.route_id.isdigit() else -1]
+              for r in routes.itertuples()]
 KIND = {r.route_id: kind_of(r) for r in routes.itertuples()}
 
 trips = read("trips", usecols=["route_id", "service_id", "trip_id", "block_id", "shape_id"])
@@ -299,7 +302,8 @@ for svc, fname in SIGS.items():
         flat = [int(arr[0]), int(sd[0]), int(dep[0] - arr[0])]
         for i in range(1, len(arr)):
             flat += [int(arr[i] - dep[i - 1]), int(sd[i] - sd[i - 1]), int(dep[i] - arr[i])]
-        b = blocks.setdefault(t.block_id or f"trip {t.trip_id}", len(blocks))
+        # TriMet's own block number (all numeric), which its live feed reports: the viewer matches the two
+        b = blocks.setdefault(t.block_id or f"trip {t.trip_id}", int(t.block_id) if t.block_id.isdigit() else -1 - len(blocks))
         rows.append([R[t.route_id], S_IDX[t.shape_id], b, *flat])
     f = OUT / f"{fname}.json"
     f.write_text(json.dumps({"dates": dates, "trips": rows}, separators=(",", ":")))

@@ -10,6 +10,7 @@ import { loadWindows } from './windows';
 import { Fountains } from './fountains';
 import { Hud } from './hud';
 import { Labels } from './labels';
+import { type LiveVehicles, type LiveWeather, poll } from './live';
 import type { Detail, Streets } from './streets';
 import type { Transit } from './transit';
 import { Nav, type Mode, type Ride } from './nav/nav';
@@ -50,14 +51,15 @@ const controls = makeControls();
 const post = makePost(renderer, scene, camera);
 const daylight = new Daylight(renderer, scene, engine === 'zones' ? 2048 : 4096);
 const nav = new Nav(camera, controls, renderer.domElement, scene, (v) => flyTo(v), onMode);
-const bar = new Bar({ days: DAYS, weathers: ['typical', ...Object.keys(WEATHERS)], river: RIVER, onDay: (d) => { live = false; setDay(d); share(); },
+const bar = new Bar({ days: DAYS, weathers: ['live', 'typical', ...Object.keys(WEATHERS)], river: RIVER, onDay: (d) => { live = false; setDay(d); followLive(); share(); },
   onDayEnd: () => { if (weatherName === 'typical') setWeather('typical'); },
   onHour: (h) => {
     const n = portlandNow();
     live = daylight.day === n.day && Math.abs(h - n.hour) < 2 / 60; // snapped onto "now": live again
     setHour(live ? n.hour : h);
+    followLive();
     share();
-  }, onWeather: (w) => { setWeather(w); share(); }, onRiver: (cm) => flood?.setGauge(cm) });
+  }, onWeather: (w) => { chosenWeather = w; setWeather(w); share(); }, onRiver: (cm) => flood?.setGauge(cm) });
 const precip = new Precip(scene);
 const map = new THREE.Box3();
 const tiltShift = qs.get('tilt') !== '0' && innerWidth >= 600 && (engine === 'city' || qs.get('tilt') === '1');
@@ -77,7 +79,7 @@ bar.setRiver(RIVER.typical);
 bar.showRiver(false);
 new ResizeObserver(() => { barRect = null; }).observe(bar.el);
 el('div', '', `<div>adapted from <a href="https://github.com/stared/warsaw-vibe-voxel" target="_blank" rel="noopener">Warsaw in voxels</a> by <a href="https://p.migdal.pl/" target="_blank" rel="noopener">Piotr Migdał</a> & Opus 5.5</div>
-  <div>DOGAMI lidar 2014, Oregon imagery 2022, <a href="https://developer.trimet.org/" target="_blank" rel="noopener">TriMet schedules</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a></div>`).id = 'credits';
+  <div>DOGAMI lidar 2014, Oregon imagery 2022, <a href="https://developer.trimet.org/" target="_blank" rel="noopener">TriMet schedules and live data</a>, <a href="https://www.weather.gov/" target="_blank" rel="noopener">NWS weather</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a></div>`).id = 'credits';
 if (qs.get('ui') === '0') document.body.classList.add('noui');
 addEventListener('resize', onResize);
 addEventListener('keydown', (e) => {
@@ -168,12 +170,33 @@ function offerWeathers(d: number) {
 let weatherName = 'typical';
 let fade: { from: Weather; to: Weather; t0: number } | null = null;
 function setWeather(name: string, now = false) {
+  if (name === 'live' && !liveWeatherOK()) name = 'typical';
   weatherName = name;
   const t = name === 'typical' && climate ? typical(climate, daylight.day) : null;
-  const to = t?.w ?? WEATHERS[name] ?? WEATHERS.clear;
-  bar.setWeather(name, t?.said ?? '');
+  const lw = name === 'live' ? liveWeather : null;
+  const to = lw?.w ?? t?.w ?? WEATHERS[name] ?? WEATHERS.clear;
+  bar.setWeather(name, lw ? [lw.said, lw.temp === null ? '' : `${Math.round(lw.temp)}°C`].filter(Boolean).join(', ') : t?.said ?? '');
   fade = now ? null : { from: { ...daylight.weather }, to, t0: performance.now() };
   if (now) { daylight.weather = to; daylight.apply(daylight.hour); }
+}
+
+// The weather as observed now at PDX (worker/index.ts): offered on the live clock while the observation is under
+// three hours old, and the default there unless the viewer picks another; off the live clock, the typical weather.
+let liveWeather: LiveWeather | null = null;
+let chosenWeather: string | null = null; // picked in the menu or the link; null: follow the live weather
+const liveWeatherOK = () => live && !!liveWeather && Date.now() - Date.parse(liveWeather.at) < 3 * 3600e3;
+function followLive() {
+  bar.offer('live', liveWeatherOK());
+  const want = chosenWeather === null || chosenWeather === 'live' ? (liveWeatherOK() ? 'live' : 'typical') : null;
+  if (want && want !== weatherName) setWeather(want);
+  transit?.setLiveClock(live);
+}
+function onLiveWeather(w: LiveWeather | null) {
+  if (!w) return; // a failed poll keeps the last observation (it ages out above)
+  const changed = JSON.stringify(w.w) !== JSON.stringify(liveWeather?.w) || w.said !== liveWeather?.said;
+  liveWeather = w;
+  if (weatherName === 'live' && changed) setWeather('live');
+  else followLive();
 }
 
 function stepWeather(now: number) {
@@ -193,7 +216,8 @@ function share() {
       qs.set('date', `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
       qs.set('hour', daylight.hour.toFixed(2));
     }
-    if (weatherName !== 'typical') qs.set('weather', weatherName); else qs.delete('weather');
+    // a link on the live clock follows the live weather unless it names another; off it, the typical weather is the default
+    if (weatherName === 'live' || (weatherName === 'typical' && !live)) qs.delete('weather'); else qs.set('weather', weatherName);
     history.replaceState(null, '', `?${qs}`);
   }, 400);
 }
@@ -300,7 +324,11 @@ async function boot() {
   daylight.theta = (meta.theta_deg || 0) * Math.PI / 180;
   const md = qs.get('date')?.split('-').map(Number);
   setDay(md ? dayOfYear(new Date(new Date().getFullYear(), md[0] - 1, md[1])) : TODAY);
-  setWeather((qs.get('weather') ?? '') in WEATHERS ? qs.get('weather')! : 'typical', true);
+  const w0 = qs.get('weather') ?? '';
+  if (w0 in WEATHERS || w0 === 'typical') chosenWeather = w0;
+  setWeather(chosenWeather ?? 'typical', true);
+  bar.offer('live', false);
+  poll<LiveWeather>('weather', 300, onLiveWeather);
   // live: now in Portland; a link with only ?date= pins the day at its golden hour
   setHour(live ? portlandNow().hour : qs.get('hour') ? +qs.get('hour')! : timesOf(daylight.day)['golden hour']);
   if (engine === 'lod') {
@@ -323,6 +351,9 @@ async function boot() {
       transit = window.__transit = t;
       if (city?.detail) t.fine = city.detail.fine;
       t.setClock(daylight.day, daylight.hour);
+      t.setLiveClock(live);
+      // TriMet's live delays (worker/index.ts): each vehicle shifted along its timetable by how late it runs
+      if (t.canGoLive) poll<LiveVehicles>('vehicles', 15, (v) => t.setLive(v));
     }).catch((e) => console.warn('transit', e));
   }
   if (city) labels.gate = city.gate;
