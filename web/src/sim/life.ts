@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { streetcarPair, TRIMET_BLUE } from '../livery';
 import { hash, pushTo, smooth } from '../util';
 import type { World } from '../world';
 import { findCrossings } from './crossings';
@@ -147,7 +148,7 @@ export class StreetLife {
     const bus = e.c >= 2 && Math.random() < 0.06;
     const car: Car = {
       kind: 'car', id: this.idSeq++, e: ei, lane, s, v: e.v * 0.6, len: bus ? 12 : 4.6, bus, prev: -1, prevOff: 0, next: -1,
-      v0f: 0.85 + Math.random() * 0.25, col: new THREE.Color(bus ? '#f2c230' : anyOf(CAR_COLOURS)),
+      v0f: 0.85 + Math.random() * 0.25, col: new THREE.Color(bus ? TRIMET_BLUE : anyOf(CAR_COLOURS)),
       off: this.laneOffset(e, lane), brake: 0, wait: 0, ghost: 0, ds: 0, dOff: 0, why: 'free', by: null,
       boxNode: -1, boxFrom: -1, boxTo: -1, boxLane: 0, boxT: 0, boxTurn: 0, block: null,
       geo: { px: 0, py: 0, cx: 0, cy: 0, z: 0, fx: 0, fy: 0 },
@@ -164,7 +165,7 @@ export class StreetLife {
   }
 
   private newTram(p: TramPath, s: number): Tram {
-    return { kind: 'tram', p: p.i, s, v: TRAM.v * 0.8, ds: 0, near: true, yieldTo: -1, why: 'free', by: null };
+    return { kind: 'tram', livery: Math.floor(Math.random() * 12), p: p.i, s, v: TRAM.v * 0.8, ds: 0, near: true, yieldTo: -1, why: 'free', by: null };
   }
 
   private tramClear(p: TramPath, s: number) {
@@ -623,11 +624,11 @@ export class StreetLife {
   // both ends of each section on the track, so the articulation follows curves
   private drawTrams(back: number, night: number) {
     const M = this.M, m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0);
-    const A = pt(), B = pt(), pos = new THREE.Vector3();
+    const A = pt(), B = pt(), pos = new THREE.Vector3(), c = new THREE.Color();
     let n = 0;
     this.tramSections = [];
     for (const tr of this.trams) {
-      const p = this.tramPaths[tr.p];
+      const p = this.tramPaths[tr.p], pair = streetcarPair(tr.livery);
       for (let k = 0; k < TRAM.n; k++) {
         const s0 = tr.s - tr.ds * back - k * (TRAM.sec + TRAM.gap);
         at(p, s0, 0, A); at(p, s0 - TRAM.sec, 0, B);
@@ -635,10 +636,15 @@ export class StreetLife {
         pos.set((A.x + B.x) / 2, Math.max(A.z, B.z) + 0.05, (A.y + B.y) / 2);
         this.tramSections.push([tr, pos.x, pos.z, h, pos.y]);
         if (k === 0) { tr.rp = (tr.rp ?? new THREE.Vector3()).copy(pos); tr.rh = h; }
-        if (n < MAX_TRAM_SECTIONS) { m.compose(pos, q.setFromAxisAngle(up, h), one); M.tram.setMatrixAt(n, m); M.tramWin.setMatrixAt(n, m); n++; }
+        if (n < MAX_TRAM_SECTIONS) {
+          m.compose(pos, q.setFromAxisAngle(up, h), one);
+          M.tram.setMatrixAt(n, m); M.tramTrim.setMatrixAt(n, m); M.tramWin.setMatrixAt(n, m);
+          M.tram.setColorAt(n, c.setHex(pair[k < TRAM.n / 2 ? 0 : 1])); // each cab end in its own colour
+          n++;
+        }
       }
     }
-    setCount(n, M.tram, M.tramWin);
+    setCount(n, M.tram, M.tramTrim, M.tramWin);
     M.tramWinMat.emissiveIntensity = night * 1.6;
   }
 

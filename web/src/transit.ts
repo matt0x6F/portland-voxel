@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { LiveVehicles } from './live';
+import { FX_GREEN, FX_GREEN_DARK, STREETCAR_MOLDING, STREETCAR_SKIRT, streetcarPair, TRIMET_BLUE, TRIMET_BLUE_DARK, TRIMET_ORANGE } from './livery';
 import { dataUrl, fetchJson, hash } from './util';
 
 // TriMet on its timetable (scripts/transit.py): every MAX train, streetcar, bus and aerial tram cabin where the
@@ -9,8 +10,8 @@ import { dataUrl, fetchJson, hash } from './util';
 // about two bus stops in three) taken out of that time, so it keeps to the timetable. Positions are a function of the
 // clock alone: dragging the time slider moves every vehicle to that minute, and from there it runs on in real time.
 // Each date plays its own service (a holiday its reduced timetable); past the feed's end, a sample day of its kind.
-// Up close, over the map's fine detail, each vehicle is drawn whole; farther off, as a marker in its line's colour
-// a few pixels across, so the citywide view shows the whole network moving.
+// Up close, over the map's fine detail, each vehicle is drawn whole in its real paint (src/livery.ts); farther off, as
+// a marker in its line's colour a few pixels across, so the citywide view shows the whole network moving.
 // On the live clock, TriMet's vehicle feed (worker/index.ts, via src/live.ts) says how late each block's vehicle runs:
 // the block plays its timetable that much behind (or ahead), so a late bus is where the timetable put it minutes ago.
 // A new delay is eased in (the vehicle runs a little slower or faster for a while) rather than jumped to; blocks the
@@ -26,15 +27,19 @@ interface Shape { x: Float32Array; y: Float32Array; z: Float32Array; s: Float32A
 interface Trip { route: number; shape: number; arr: Float64Array; dep: Float64Array; s: Float64Array; start: number; end: number; id: number }
 interface Block { id: number; trips: Trip[]; start: number; end: number; cur: number; kind: Kind; off: number } // off: s behind (-) the timetable, NaN: none yet
 
-interface Spec { cars: number; len: number; gap: number; w: number; h: number; body: number; band: number; off: number; dwell: number }
+// body: a colour, or -1 for a streetcar (each half one of its pair of cab colours); stripe: a colour, or -1 for the
+// line's; rear: the stripe drawn as three slanted bands toward the back of each side (TriMet's 2019 scheme), else one
+// band along the side under the roof. A streetcar is two halves, so each cab end gets its own colour.
+interface Spec { cars: number; len: number; gap: number; w: number; h: number; body: number; band: number; stripe: number; rear: boolean; off: number; dwell: number }
 const SPEC: Record<Kind, Spec> = {
-  max: { cars: 2, len: 28, gap: 1.2, w: 2.65, h: 3.6, body: 0xe8eae8, band: 0x2a3440, off: 0, dwell: 20 },
-  streetcar: { cars: 1, len: 20, gap: 0, w: 2.46, h: 3.4, body: -1, band: 0x3a3e42, off: 0, dwell: 18 },
-  bus: { cars: 1, len: 12.2, gap: 0, w: 2.6, h: 3.1, body: 0xf2f2ef, band: 0x1f4e8c, off: 1.8, dwell: 10 },
-  bus60: { cars: 2, len: 8.9, gap: 0.6, w: 2.6, h: 3.1, body: 0xf2f2ef, band: 0x1f4e8c, off: 1.8, dwell: 14 },
-  wes: { cars: 1, len: 26, gap: 0, w: 3.0, h: 4.2, body: 0xe4e4e2, band: 0x6e6e6e, off: 0, dwell: 30 },
-  aerial: { cars: 1, len: 8.5, gap: 0, w: 4.2, h: 3.4, body: 0xd5dadd, band: 0x5d6266, off: 0, dwell: 30 },
+  max: { cars: 2, len: 28, gap: 1.2, w: 2.65, h: 3.6, body: TRIMET_BLUE, band: TRIMET_BLUE_DARK, stripe: TRIMET_ORANGE, rear: true, off: 0, dwell: 20 },
+  streetcar: { cars: 2, len: 10, gap: 0, w: 2.46, h: 3.4, body: -1, band: STREETCAR_SKIRT, stripe: STREETCAR_MOLDING, rear: false, off: 0, dwell: 18 },
+  bus: { cars: 1, len: 12.2, gap: 0, w: 2.6, h: 3.1, body: TRIMET_BLUE, band: TRIMET_BLUE_DARK, stripe: TRIMET_ORANGE, rear: true, off: 1.8, dwell: 10 },
+  bus60: { cars: 2, len: 8.9, gap: 0.6, w: 2.6, h: 3.1, body: FX_GREEN, band: FX_GREEN_DARK, stripe: TRIMET_BLUE, rear: true, off: 1.8, dwell: 14 },
+  wes: { cars: 1, len: 26, gap: 0, w: 3.0, h: 4.2, body: 0xe4e4e2, band: 0x6e6e6e, stripe: -1, rear: false, off: 0, dwell: 30 },
+  aerial: { cars: 1, len: 8.5, gap: 0, w: 4.2, h: 3.4, body: 0xd5dadd, band: 0xc3c8cc, stripe: 0xb4babe, rear: false, off: 0, dwell: 30 },
 };
+const STRIPES = [1.5, 2.2, 2.9], STRIPE_W = 0.32, STRIPE_LEAN = -0.3; // rear stripes: centres, m ahead of the back; width; m back per m up
 const MAX_SECTIONS = 1500, MAX_MARKERS = 2500, REACH = 5000, LAYOVER = 3600, NEAR = 250;
 const EASE = 0.25;  // s per s: how fast a changed delay is taken up (the vehicle runs 25% slower or faster meanwhile)
 const JUMP = 600;   // s: a change of delay bigger than this is jumped to, not eased in
@@ -128,11 +133,12 @@ export class Transit {
     this.colours = net.routes.map((r) => new THREE.Color(r[3]));
     const unit = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0);
     const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.15, ...o });
-    // body, lower band, route stripe (instance colours); windows (lit at night); roof gear
+    // body, lower band, stripes (instance colours; up to three a section); windows (lit at night); roof gear
     const mats = [std({ color: 0xffffff }), std({ color: 0xffffff }), std({ color: 0xffffff }), this.winMat, std({ color: 0xcfd2d4, roughness: 0.6 })];
     mats.forEach((m, i) => {
-      const mesh = new THREE.InstancedMesh(unit, m, MAX_SECTIONS);
-      if (i < 3) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(MAX_SECTIONS * 3), 3);
+      const cap = i === 2 ? MAX_SECTIONS * STRIPES.length : MAX_SECTIONS;
+      const mesh = new THREE.InstancedMesh(unit, m, cap);
+      if (i < 3) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3), 3);
       mesh.castShadow = i === 0;
       mesh.receiveShadow = i < 3;
       mesh.frustumCulled = false;
@@ -203,7 +209,8 @@ export class Transit {
     const m = new THREE.Matrix4(), part = new THREE.Matrix4(), lift = new THREE.Matrix4(), pos = new THREE.Vector3(), q = new THREE.Quaternion(), qp = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0), side = new THREE.Vector3(1, 0, 0), sc = new THREE.Vector3(), c = new THREE.Color();
     const a: Pt = { x: 0, y: 0, z: 0, dx: 0, dy: 0, hidden: false }, b = { ...a }, cam = camera.position;
-    let n = 0, nm = 0;
+    let n = 0, nm = 0, ns = 0;
+    const shear = new THREE.Matrix4().makeShear(0, 0, 0, STRIPE_LEAN, 0, 0); // z += lean * y: the top of a stripe leans back
     const pxM = MARK_PX * 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / innerHeight; // metres per pixel at 1 m
     // today's service, and yesterday's running past midnight (its times go on past 24 h)
     for (const [day, t] of [[this.day, this.secs], [this.day - 1, this.secs + 86400]] as const) {
@@ -247,18 +254,34 @@ export class Transit {
             this.parts[i].setMatrixAt(n, part.makeScale(w, h, l).premultiply(lift.makeTranslation(0, y0, 0)).premultiply(m));
           put(0, 0.35, W, H - 0.65, L);
           put(1, 0.3, W + 0.04, 0.9, L + 0.02);
-          put(2, 0.72 * H, W + 0.06, 0.07 * H + 0.05, L - 0.6);
           put(3, 0.42 * H, W + 0.08, 0.27 * H, L - 2);
           put(4, H - 0.3, W * 0.6, 0.35, L * 0.5);
-          this.parts[0].setColorAt(n, spec.body < 0 ? col : c.setHex(spec.body));
+          if (spec.stripe < 0) c.copy(col); else c.setHex(spec.stripe);
+          if (spec.rear) {
+            // three bands up the side from the skirt to the roofline, leaning back, toward the rear of the section
+            const h = 0.78 * H - 1.2;
+            for (const z of STRIPES) {
+              if (ns >= this.parts[2].instanceMatrix.count) break;
+              part.makeScale(W + 0.1, h, STRIPE_W).premultiply(shear).premultiply(lift.makeTranslation(0, 1.2, z - L / 2 - STRIPE_LEAN * h / 2)).premultiply(m);
+              this.parts[2].setMatrixAt(ns, part);
+              this.parts[2].setColorAt(ns++, c);
+            }
+          } else if (ns < this.parts[2].instanceMatrix.count) {
+            this.parts[2].setMatrixAt(ns, part.makeScale(W + 0.06, 0.07 * H + 0.05, L - 0.6).premultiply(lift.makeTranslation(0, 0.72 * H, 0)).premultiply(m));
+            this.parts[2].setColorAt(ns++, c);
+          }
+          if (spec.body < 0) {
+            const pair = streetcarPair(bl.id * 7 + 3); // the same car all day: the block's id picks it
+            c.setHex(pair[k % 2]);
+          } else c.setHex(spec.body);
+          this.parts[0].setColorAt(n, c);
           this.parts[1].setColorAt(n, c.setHex(spec.band));
-          this.parts[2].setColorAt(n, spec.body < 0 ? c.setHex(0xf4f4f2) : col);
           n++;
         }
       }
     }
     for (const p of this.parts) {
-      p.count = n;
+      p.count = p === this.parts[2] ? ns : n;
       p.instanceMatrix.needsUpdate = true;
       if (p.instanceColor) p.instanceColor.needsUpdate = true;
     }

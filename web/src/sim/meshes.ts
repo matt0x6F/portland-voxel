@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { STREETCAR_MOLDING, STREETCAR_SKIRT } from '../livery';
 
 export const MAX_CARS = 1400, MAX_PEOPLE = 4000, MAX_TRAM_SECTIONS = 240;
 
@@ -31,6 +32,7 @@ export class LifeMeshes {
   readonly head: THREE.InstancedMesh;
   readonly tail: THREE.InstancedMesh;
   readonly tram: THREE.InstancedMesh;
+  readonly tramTrim: THREE.InstancedMesh;
   readonly tramWin: THREE.InstancedMesh;
   readonly legs: THREE.InstancedMesh;
   readonly torso: THREE.InstancedMesh;
@@ -46,9 +48,12 @@ export class LifeMeshes {
       std({ vertexColors: true, roughness: 0.15, metalness: 0.5 }), C, { shadow: true });
     this.head = instanced(merge(box(0.4, 0.2, 0.1, -0.6, 0.65, 2.2), box(0.4, 0.2, 0.1, 0.6, 0.65, 2.2)), this.headMat, C);
     this.tail = instanced(merge(box(0.4, 0.2, 0.1, -0.6, 0.7, -2.2), box(0.4, 0.2, 0.1, 0.6, 0.7, -2.2)), new THREE.MeshBasicMaterial({ color: 0xffffff }), C, { color: true });
-    const L = tramSection; // Warsaw livery: yellow body, red skirt, light roof gear
-    this.tram = instanced(merge(box(2.4, 0.9, L, 0, 0.15, 0, 0xc8322b), box(2.4, 1.9, L, 0, 1.05, 0, 0xf2c230), box(2.0, 0.35, L - 0.8, 0, 2.95, 0, 0xd9d6cf)),
-      std({ vertexColors: true, roughness: 0.45, metalness: 0.1 }), MAX_TRAM_SECTIONS, { shadow: true });
+    // Portland Streetcar livery (src/livery.ts): the body in its cab end's colour (per instance); dark skirt, sky-blue
+    // molding over the windows, light roof gear
+    const L = tramSection;
+    this.tram = instanced(box(2.4, 1.9, L, 0, 1.05, 0), std({ color: 0xffffff, roughness: 0.45, metalness: 0.1 }), MAX_TRAM_SECTIONS, { shadow: true, color: true });
+    this.tramTrim = instanced(merge(box(2.42, 0.9, L, 0, 0.15, 0, STREETCAR_SKIRT), box(2.44, 0.12, L - 0.4, 0, 2.55, 0, STREETCAR_MOLDING),
+      box(2.0, 0.35, L - 0.8, 0, 2.95, 0, 0xd9d6cf)), std({ vertexColors: true, roughness: 0.45, metalness: 0.1 }), MAX_TRAM_SECTIONS, { shadow: true });
     this.tramWin = instanced(box(2.46, 0.85, L - 1.2, 0, 1.6, 0), this.tramWinMat, MAX_TRAM_SECTIONS);
     const P = MAX_PEOPLE;
     this.legs = instanced(merge(box(0.18, 0.85, 0.22, -0.1, 0, 0, 0x2b3240), box(0.18, 0.85, 0.22, 0.1, 0, 0, 0x2b3240),
@@ -62,7 +67,7 @@ export class LifeMeshes {
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
     heads.forEach(([x, y, z, rot], i) => this.pole.setMatrixAt(i, m.compose(new THREE.Vector3(x, z, y), q.setFromAxisAngle(up, rot + Math.PI), one)));
     this.pole.count = heads.length;
-    this.group.add(this.body, this.dark, this.head, this.tail, this.legs, this.torso, this.pole, this.lamp, this.tram, this.tramWin);
+    this.group.add(this.body, this.dark, this.head, this.tail, this.legs, this.torso, this.pole, this.lamp, this.tram, this.tramTrim, this.tramWin);
     scene.add(this.group);
   }
 }

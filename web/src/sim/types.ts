@@ -76,6 +76,7 @@ export interface Car extends Blocked {
 
 export interface Tram extends Blocked {
   kind: 'tram';
+  livery: number; // which pair of cab colours (livery.ts streetcarPair)
   p: number;
   s: number;
   ds: number;
