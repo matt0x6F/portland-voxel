@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-// the walk-on fountain on Złota: thin water columns out of the paving, pulsing in waves across the nozzle grid
+// splash-pad fountains: thin water columns out of the paving, pulsing in waves across the nozzle grid
 export class Fountains {
   private readonly mesh: THREE.InstancedMesh;
   private readonly mat: THREE.MeshStandardMaterial;

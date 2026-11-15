@@ -20,7 +20,7 @@ BOUNDS = (MINX, MINY, MAXX, MAXY)
 
 def mosaic(pattern, res, nodata=-9999):
     """Mosaic on the sheets' own pixel grid (bounds snapped to it), so merging copies pixels instead of resampling.
-    With integer-metre bounds every output pixel centre fell exactly between two source pixels (the GUGiK grids are
+    With integer-metre bounds every output pixel centre fell exactly between two source pixels (when the source grid is
     offset by half a pixel), and nearest-neighbour broke the tie by float noise: an arbitrary half-pixel jitter."""
     srcs = [rasterio.open(p) for p in sorted(glob.glob(f"{RAW}/{pattern}"))]
     t = srcs[0].transform

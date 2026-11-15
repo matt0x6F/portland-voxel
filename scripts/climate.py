@@ -53,7 +53,7 @@ def main():
 
     snowy = per_day(d["time"], (sf > 0.2).astype(float)) > 0
     r = lambda p: [round(float(x), 3) for x in p]
-    json.dump(dict(source="Open-Meteo historical weather API (ERA5), central Warsaw, 1995-2024",
+    json.dump(dict(source="Open-Meteo historical weather API (ERA5), East Portland (SE 122nd & Foster), 1995-2024",
                    **{k: r(v) for k, v in kinds.items()}, cover=r(per_day(d["time"], (depth >= 0.02).astype(float))),
                    snowy=[bool(x) for x in snowy]), open(OUT, "w"))
     none = np.nonzero(~snowy)[0] + 1

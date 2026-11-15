@@ -1,10 +1,9 @@
 #!/bin/sh
 # East Portland data pipeline: fetch (cached in data/raw) -> mosaic -> voxelize -> the viewer's web/public/data.
-# AOI=small builds the 1 km debug box (scripts/aoi.py). Warsaw-only steps (flood: the Vistula gauge; phenology:
-# DWD weather + Polish iNaturalist places) are skipped: the viewer runs without them.
+# AOI=small builds the 1 km debug box (scripts/aoi.py).
 set -e
 cd "$(dirname "$0")/.."
-export PYTHONPATH=scripts CITY=portland
+export PYTHONPATH=scripts
 mkdir -p data/raw data/debug data/cache web/public/data
 uv run python scripts/aoi.py
 sh scripts/fetch_osm.sh
