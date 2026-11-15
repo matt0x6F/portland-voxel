@@ -10,6 +10,7 @@ uv run python scripts/aoi.py
 sh scripts/fetch_osm.sh
 uv run python scripts/fetch_lidar.py
 uv run python scripts/fetch_ortho.py
+uv run python scripts/fetch_streetlights.py
 uv run python scripts/prep.py
 uv run python scripts/voxelize.py
 uv run python scripts/terrain.py

@@ -32,6 +32,8 @@ mkdir -p data/raw/geofabrik
 if [ ! -s $P ] || [ -n "$(find $P -mtime +1)" ]; then
   curl -sS -L -o $P.part https://download.geofabrik.de/north-america/us/oregon-latest.osm.pbf && mv $P.part $P
 fi
+# PBOT's street light inventory, citywide (refetched weekly): read by every chunk's voxelize
+uv run python scripts/fetch_streetlights.py
 TODO=""
 for c in $CHUNKS; do
   name="c${c%,*}_${c#*,}"
