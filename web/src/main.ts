@@ -21,7 +21,7 @@ import type { Kind, TrafficData } from './sim/types';
 import { TileStreamer } from './stream';
 import type { Facts, Label, Meta, Place, View } from './types';
 import { dateOf, dayOfYear, hourAt, portlandNow, solarNoon } from './sun';
-import { $, coarsePointer, dataUrl, ease, el, esc, fetchJson, lerp, setDataBuild } from './util';
+import { $, coarsePointer, dataUrl, ease, esc, fetchJson, lerp, setDataBuild } from './util';
 import { type Climate, Precip, typical, type Weather, WEATHERS } from './weather';
 import type { World } from './world';
 import { makeUniforms, makeVoxelMaterial, type BuildUniforms, type Engine, type ZoneUniforms } from './voxelMaterial';
@@ -74,8 +74,6 @@ let setWindows: ((hour: number, day: number) => void) | null = null;
 
 nav.cancelFly = () => { fly = null; };
 new ResizeObserver(() => { barRect = null; }).observe(bar.el);
-el('div', '', `<div>adapted from <a href="https://github.com/stared/warsaw-vibe-voxel" target="_blank" rel="noopener">Warsaw in voxels</a> by <a href="https://p.migdal.pl/" target="_blank" rel="noopener">Piotr Migdał</a> & Opus 5.5</div>
-  <div>DOGAMI lidar 2014, Oregon imagery 2022, <a href="https://developer.trimet.org/" target="_blank" rel="noopener">TriMet schedules and live data</a>, <a href="https://www.weather.gov/" target="_blank" rel="noopener">NWS weather</a> and <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a></div>`).id = 'credits';
 if (qs.get('ui') === '0') document.body.classList.add('noui');
 addEventListener('resize', onResize);
 addEventListener('keydown', (e) => {

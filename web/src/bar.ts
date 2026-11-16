@@ -52,6 +52,17 @@ class Slider {
 const choices = (cls: string, label: string, names: string[], host: HTMLElement) =>
   el('div', `row ${cls}`, `<span class="val">${label}</span><span class="choices">${names.map((n) => `<button data-v="${n}">${n}</button>`).join('')}</span>`, host);
 
+const a = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener">${text}</a>`;
+const OSM = a('https://www.openstreetmap.org/copyright', '© OpenStreetMap');
+// always on show: the sources by name, OpenStreetMap's notice included (ODbL wants it visible on the map)
+const FOOT = `<span class="src">${OSM} · DOGAMI · TriMet · NWS</span><button class="more" aria-expanded="false" aria-controls="about">About</button>`;
+// one click away: what each source gave, and the project this grew from
+const ABOUT = `<p>Buildings, trees and ground from ${a('https://coast.noaa.gov/digitalcoast/', 'DOGAMI / OLC lidar')} (2014),
+  roof and leaf colours from Oregon's 2022 orthophoto, streets, names and facades from ${OSM} contributors.
+  Trains and buses from ${a('https://developer.trimet.org/', "TriMet's schedules and live data")},
+  weather from the ${a('https://www.weather.gov/', 'NWS')} and ${a('https://open-meteo.com/', 'Open-Meteo')}.</p>
+  <p class="origin">Adapted from ${a('https://github.com/stared/warsaw-vibe-voxel', 'Warsaw in voxels')} by ${a('https://p.migdal.pl/', 'Piotr Migdał')}, with Opus 5.5.</p>`;
+
 export class Bar {
   readonly el = el('div', '');
   readonly search: PlaceSearch;
@@ -68,12 +79,18 @@ export class Bar {
     onWeather: (w: string) => void;
   }) {
     this.el.id = 'bar';
+    el('h1', '', 'Portland in voxels', this.el);
     this.search = new PlaceSearch(this.el, 'Search Portland…');
     this.date = new Slider(this.el, { min: 1, max: 365, step: 1, marks: days, near: 3, show: dayMonth, onInput: onDay, onChange: onDayEnd });
     // the whole day: the clock follows Portland's live time (main.ts), small hours included
     this.time = new Slider(this.el, { min: 0, max: 24 - 1 / 60, step: 1 / 60, marks: {}, near: 1 / 3, show: hhmm, onInput: onHour });
     this.sky = choices('sky', 'Weather', weathers, this.el);
     this.sky.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b) onWeather(b.dataset.v!); });
+    const more = $<HTMLButtonElement>('.more', el('div', 'foot', FOOT, this.el));
+    const about = el('div', 'about', ABOUT, this.el);
+    about.id = 'about';
+    about.hidden = true;
+    more.addEventListener('click', () => { about.hidden = !about.hidden; more.setAttribute('aria-expanded', String(!about.hidden)); });
   }
 
   setDay(d: number, times: Record<string, number>) { this.date.set(d); this.time.setMarks(times); }
