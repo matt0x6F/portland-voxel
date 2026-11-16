@@ -43,7 +43,8 @@ export interface Meta {
   theta_deg: number;
   tiles: { N: number; levels: TileLevel[] };
   palette: [number, number, number, number][];
-  lamps: [number, number, number][];
+  // x, y, z of the head; lamps from Portland's inventory add colour temperature (K / 100) and lumens / 100
+  lamps: [number, number, number, number?, number?][];
   floods?: [number, number, number][];
   jets?: [number, number, number][];
   labels: Label[];

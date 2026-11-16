@@ -83,27 +83,62 @@ function makePaletteTexture(palette: Meta['palette']) {
   return tex;
 }
 
-// warm pools of street light on the ground (2 m texels; coarser on a map over 8 km, so the canvas stays <= 4096 px:
-// at 2 m the citywide map's would be 14848 x 12800, ~760 MB), and an even wash over floodlit pitches
+// A light's falloff from its centre (0) to its edge (1), as [distance, share of the centre's alpha] stops, linear
+// between, and read from a table by squared distance (no square root per pixel).
+type Falloff = Float32Array;
+const LUT_N = 256;
+function falloff(stops: [number, number][]): Falloff {
+  const lut = new Float32Array(LUT_N + 1);
+  for (let k = 0; k <= LUT_N; k++) {
+    const d = Math.sqrt(k / LUT_N), j = stops.findIndex(([t]) => t >= d);
+    const [t0, a0] = stops[Math.max(j - 1, 0)], [t1, a1] = stops[j];
+    lut[k] = t1 > t0 ? a0 + (a1 - a0) * (d - t0) / (t1 - t0) : a1;
+  }
+  return lut;
+}
+const POOL = falloff([[0, 1], [0.3, 0.43], [0.65, 0.123], [1, 0]]);
+const FLOOD = falloff([[0, 1], [0.7, 0.867], [1, 0]]);
+// pool colour by colour temperature (K / 100); OSM's lamps carry none and keep the old warm pool
+const POOL_RGB: Record<number, [number, number, number]> = { 0: [255, 226, 180], 27: [255, 204, 150], 30: [255, 216, 170],
+  40: [255, 236, 214] };
+
+// add a disc of light (centre cx, cy and radius r in texels, centre alpha a) into RGBA texels; they clamp at white
+function stamp(px: Uint8ClampedArray, w: number, h: number, cx: number, cy: number, r: number,
+  [cr, cg, cb]: [number, number, number], a: number, fall: Falloff) {
+  const q = LUT_N / (r * r), x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(w - 1, Math.floor(cx + r));
+  for (let y = Math.max(0, Math.floor(cy - r)), y1 = Math.min(h - 1, Math.floor(cy + r)); y <= y1; y++) {
+    const dy2 = (y + 0.5 - cy) ** 2;
+    for (let x = x0, i = (y * w + x0) * 4; x <= x1; x++, i += 4) {
+      const e = ((x + 0.5 - cx) ** 2 + dy2) * q;
+      if (e >= LUT_N) continue;
+      const f = fall[e | 0] * a;
+      px[i] += cr * f; px[i + 1] += cg * f; px[i + 2] += cb * f;
+    }
+  }
+}
+
+// warm pools of street light on the ground (2 m texels; coarser on a map over 8 km, so the texture stays <= 4096 px:
+// at 2 m the citywide map's would be 14848 x 12800, ~760 MB), and an even wash over floodlit pitches.
+// A lamp from the city's inventory spreads with its lumens (radius ~ sqrt: 3000 lm 14 m, 13 300 lm 29 m) and glows
+// brighter with them; an OSM lamp is the old 20 m pool. The pools are added into the texels here, not drawn on a
+// canvas: the citywide map has ~66 k lamps, and a canvas call each (a gradient, or a stamped sprite) took ~1 s at
+// load; this takes ~0.1 s.
 function makeLampTexture(meta: Meta) {
-  const s = Math.min(0.5, 4096 / Math.max(meta.W, meta.D)), cv = document.createElement('canvas');
-  cv.width = meta.W * s; cv.height = meta.D * s;
-  const ctx = cv.getContext('2d')!;
-  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cv.width, cv.height);
-  ctx.globalCompositeOperation = 'lighter';
-  const pool = (x: number, y: number, r: number, stops: [number, string][]) => {
-    const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
-    for (const [t, c] of stops) gr.addColorStop(t, c);
-    ctx.fillStyle = gr;
-    ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
-  };
-  for (const [x, y] of meta.lamps) pool((x + 0.5) * s, (y + 0.5) * s, 20 * s,
-    [[0, 'rgba(255,226,180,0.65)'], [0.3, 'rgba(255,216,170,0.28)'], [0.65, 'rgba(255,210,160,0.08)'], [1, 'rgba(255,205,150,0)']]);
-  for (const [x, y, r] of meta.floods ?? []) pool(x * s, y * s, r * 1.35 * s,
-    [[0, 'rgba(225,235,255,0.6)'], [0.7, 'rgba(225,235,255,0.52)'], [1, 'rgba(225,235,255,0)']]);
-  const tex = new THREE.CanvasTexture(cv);
+  const s = Math.min(0.5, 4096 / Math.max(meta.W, meta.D)), w = Math.floor(meta.W * s), h = Math.floor(meta.D * s);
+  const px = new Uint8ClampedArray(w * h * 4);
+  new Uint32Array(px.buffer).fill(0xff000000); // opaque black (little-endian RGBA)
+  for (const [x, y, , k = 0, lm = 0] of meta.lamps) {
+    const r = lm ? Math.min(36, Math.max(10, 2.5 * Math.sqrt(lm))) : 20;
+    const a = lm ? 0.65 * Math.min(1.45, Math.max(0.7, Math.sqrt(lm / 40))) : 0.65;
+    stamp(px, w, h, (x + 0.5) * s, (y + 0.5) * s, r * s, POOL_RGB[k] ?? POOL_RGB[0], a, POOL);
+  }
+  for (const [x, y, r] of meta.floods ?? []) stamp(px, w, h, x * s, y * s, r * 1.35 * s, [225, 235, 255], 0.6, FLOOD);
+  // as the canvas texture was: row 0 is grid row 0 (no flip), smooth and mipmapped
+  const tex = dataTexture(new Uint8Array(px.buffer), w, h, THREE.RGBAFormat);
   tex.colorSpace = THREE.NoColorSpace;
-  tex.flipY = false;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
   return tex;
 }
 
@@ -302,7 +337,9 @@ const SURFACE = `
     col = mix(col, uHorizon * 0.8, clamp(0.08 + 0.55 * fres, 0.0, 0.55));
     if (vN.y > 0.5 && hash12(cell.xz * 0.37 + floor(uTime * 1.7 + h * 9.0)) < 0.006) col += vec3(0.35, 0.4, 0.38) * (1.0 - uNight) * (1.0 - uNight);
   } else if (m == ${MAT.LAMP}) {
-    col = base; gEmissive = vec3(1.0, 0.82, 0.55) * (0.15 + 3.2 * uNight);
+    // each head glows in its own colour: the scale turns the 'lamp' entry (#ffe2a8, 3000 K) back into the old
+    // (1.0, 0.82, 0.55) glow, and the 2700 / 4000 K heads (scripts/voxelize.py) warmer / whiter around it
+    col = base; gEmissive = base * vec3(1.0, 1.07, 1.375) * (0.15 + 3.2 * uNight);
   } else if (m == ${MAT.METAL}) {
     gRough = 0.4; gMetal = 0.5;
     if (base.r > 0.3 && base.r > base.b * 2.0) gEmissive = base * 1.2 * uNight;

@@ -22,7 +22,9 @@ from shapely.geometry import LineString, Point
 from shapely.ops import substring
 from shapely.strtree import STRtree
 
-from aoi import CHUNK_INFO, CX, CY, D, DEBUG_DIR, EPSG, GROUND_FILE, NAME, PREP_FILE, THETA, W
+from scipy.spatial import cKDTree
+
+from aoi import CHUNK_INFO, CX, CY, D, DEBUG_DIR, EPSG, GROUND_FILE, NAME, PREP_FILE, THETA, W, to_grid
 from osm import OSM
 
 # Chunk mode (CHUNK=cx,cy, scripts/aoi.py): one piece of the citywide map. Its tiles go straight into the city's
@@ -1332,18 +1334,47 @@ for oid, typ, t, geom in osm.areas:
 note("raised planting beds:", n_beds)
 
 # ---------------------------------------------------------------- street furniture
-lamps = []
+STREETLIGHTS = Path("data/raw/streetlights.npz")
+NO_POLE = ("WALLPACK", "RECESSED")  # on a wall or under a canopy: a pool of light, no pole of its own
+
+
+def streetlights():
+    """Portland's street light inventory (scripts/fetch_streetlights.py) over this window, in grid coordinates: the
+    pole (c, r), the head at the end of the arm (lc, lr), its height, colour temperature and lumens. The grid is
+    turned to true north (aoi.THETA), so the arm's compass bearing b runs (sin b, -cos b) in (i, j)."""
+    if not STREETLIGHTS.exists():
+        note(f"no {STREETLIGHTS} (scripts/fetch_streetlights.py): OSM's street lamps only")
+        return None
+    d = np.load(STREETLIGHTS)
+    i, j = to_grid(d["x"], d["y"])
+    b, arm = np.radians(d["bearing"].astype(float)), d["arm_m"].astype(float)
+    li, lj = i + arm * np.sin(b), j - arm * np.cos(b)
+    k = (0 <= i) & (i < W) & (0 <= j) & (j < D) & (0 <= li) & (li < W) & (0 <= lj) & (lj < D)
+    note(f"street lights from the city's inventory (fetched {d['fetched']}): {k.sum()} in the window")
+    return dict(c=i[k].astype(int), r=j[k].astype(int), lc=li[k].astype(int), lr=lj[k].astype(int),
+                h=d["height_m"][k], cct=d["cct"][k], lumen=d["lumen"][k], type=d["types"][d["type"][k]])
+
+
+lamps = []  # (c, r, z) of each lamp's head; the inventory's add (K / 100, lumens / 100) for its pool of light
+# Portland's inventory has ~66 k lights where OSM maps ~4 k. They go in after the bridge decks (one on a bridge stands
+# on the deck, not in the river); an OSM lamp within 10 m of one is the same light mapped again.
+pbot = streetlights()
+pbot_near = cKDTree(np.c_[pbot["c"], pbot["r"]]) if pbot is not None and len(pbot["c"]) else None
+n_dup = 0
 for oid, t, p in osm.nodes_with("highway", ("street_lamp",)):
     c, r = int(p.x), int(p.y)
     if not (0 <= c < W and 0 <= r < D) or bmask[r, c]:
+        continue
+    if pbot_near is not None and pbot_near.query_ball_point((p.x, p.y), 10, return_length=True):
+        n_dup += 1
         continue
     hgt = int(parse_len(t.get("height")) or (10 if is_road[max(r - 6, 0):r + 7, max(c - 6, 0):c + 7].any() else 6))
     z0 = g[r, c]
     vol[z0:z0 + hgt - 1, r, c] = np.where(vol[z0:z0 + hgt - 1, r, c] == 0, C["pole"], vol[z0:z0 + hgt - 1, r, c])
     vol[z0 + hgt - 1, r, c] = C["lamp"]
     lamps.append((c, r, int(z0 + hgt - 1)))
-note("street lamps:", len(lamps))
-lamp_xy = np.array([(c, r) for c, r, _ in lamps], float) if lamps else np.zeros((0, 2))
+note("street lamps from OSM:", len(lamps), f"(and {n_dup} in the city's inventory)" if pbot is not None else "")
+lamp_xy = np.array([l[:2] for l in lamps], float) if lamps else np.zeros((0, 2))
 
 for oid, typ, t, geom in osm.areas_with("amenity", ("shelter",)):
     if t.get("shelter_type") not in (None, "public_transport", "basic_hut") or bmask[cells_of(geom)].any():
@@ -1599,6 +1630,32 @@ for i_, sl in enumerate(ndimage.find_objects(lab_), 1):
         vol[z0_:z1_, r_, c_] = np.where(vol[z0_:z1_, r_, c_] == 0, C["fence"], vol[z0_:z1_, r_, c_])
     n_pyl += 1
 note("bridge pylons from LiDAR:", n_pyl)
+if pbot is not None:
+    # the city's street lights: a pole, an arm at the head's height out along its bearing, the head at the arm's end
+    # in its colour temperature (3000 K is the OSM lamps' colour; the shader glows each in its own)
+    head = {27: pal("#ffd89d", M_LAMP), 30: C["lamp"], 40: pal("#ffeec7", M_LAMP)}
+    n_pole = n_pool = 0
+    for k in range(len(pbot["c"])):
+        c, r, lc, lr = int(pbot["c"][k]), int(pbot["r"][k]), int(pbot["lc"][k]), int(pbot["lr"][k])
+        z0 = int(g[r, c] + (round(float(deck_h[r, c])) if deck[r, c] else 0))
+        zt = z0 + max(3, int(round(float(pbot["h"][k])))) - 1
+        if zt >= vol.shape[0]:
+            continue
+        lamps.append((lc, lr, zt, int(pbot["cct"][k]) // 100, int(pbot["lumen"][k]) // 100))
+        if pbot["type"][k] in NO_POLE or bmask[r, c]:
+            n_pool += 1
+            continue
+        vol[z0:zt, r, c] = np.where(vol[z0:zt, r, c] == 0, C["pole"], vol[z0:zt, r, c])
+        n = max(abs(lc - c), abs(lr - r))
+        for s in range(n):
+            ac, ar = c + round((lc - c) * s / n), r + round((lr - r) * s / n)
+            if vol[zt, ar, ac] == 0:
+                vol[zt, ar, ac] = C["pole"]
+        vol[zt, lr, lc] = head.get(int(pbot["cct"][k]) // 100, C["lamp"])
+        n_pole += 1
+    lamp_xy = np.array([l[:2] for l in lamps], float) if lamps else np.zeros((0, 2))
+    note(f"street lights from the city's inventory: {n_pole} on poles, {n_pool} pools only (wall packs, recessed, "
+         "or standing in a building's footprint)")
 # lamps on the bridges: OSM maps few on the decks, but they are lit -- put one every 32 m on each kerb of the deck,
 # unless OSM has a lamp within 12 m
 n_bl = 0
@@ -1780,7 +1837,7 @@ if CHUNK_INFO:
         top=int(Hm + DZ), base=BASE, dz=DZ, tiles=tile_info, sources=dict(
             osm=osm.timestamp, lidar=f"Oregon Lidar Consortium Metro {os.environ.get('LIDAR', '2014')} (DOGAMI / NOAA Digital Coast)",
             ortho="Oregon Statewide Imagery Program 2022, 1 ft"),
-        lamps=[[c + oi, r + oj, z + DZ] for c, r, z in lamps if in_core(c, r)],
+        lamps=[[l[0] + oi, l[1] + oj, l[2] + DZ, *l[3:]] for l in lamps if in_core(l[0], l[1])],
         jets=[[x + oi, z + DZ, y + oj] for x, z, y in jets if in_core(x, y)],
         labels=[dict(l, x=l["x"] + oi, y=l["y"] + oj, z=l["z"] + DZ, g=l.get("g", 0) + DZ) for l in labels
                 if in_core(l["x"], l["y"])],
