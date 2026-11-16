@@ -11,6 +11,7 @@ usage: PYTHONPATH=scripts uv run python scripts/merge_chunks.py
 """
 import json
 import math
+import time
 from pathlib import Path
 
 import tiles
@@ -63,6 +64,9 @@ def main():
         center=[grid["cx"], grid["cy"]], theta_deg=math.degrees(grid["theta"]), crs=f"EPSG:{grid['epsg']}",
         palette=palette, lamps=[l for p in parts for l in p["lamps"]], jets=[j for p in parts for j in p["jets"]],
         floods=[], labels=labels, views=views, trams=[t for p in parts for t in p["trams"]], sources=parts[0]["sources"],
+        # this merge's time: the viewer asks for the tiles under it (?v=), so a cached tile of an earlier build, whose
+        # palette indices differ, is never read with this one's palette
+        build=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()),
     )
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "meta.json").write_text(json.dumps(meta, separators=(",", ":")))

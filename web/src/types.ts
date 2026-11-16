@@ -50,6 +50,8 @@ export interface Meta {
   labels: Label[];
   views: Record<string, View>;
   sources: { osm: string };
+  // when scripts/merge_chunks.py ran: the viewer asks for every later file under it (util.ts: dataUrl)
+  build?: string;
   // the citywide map (scripts/merge_chunks.py): the built chunks' cores, [x, y, w, h] in metres; their presence
   // selects the streaming LOD engine (lod.ts), and only nodes over them are requested
   chunks?: [number, number, number, number][];

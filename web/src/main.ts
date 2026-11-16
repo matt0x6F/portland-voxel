@@ -21,7 +21,7 @@ import type { Kind, TrafficData } from './sim/types';
 import { TileStreamer } from './stream';
 import type { Facts, Label, Meta, Place, View } from './types';
 import { dateOf, dayOfYear, hourAt, portlandNow, solarNoon } from './sun';
-import { $, coarsePointer, dataUrl, ease, el, esc, fetchJson, lerp } from './util';
+import { $, coarsePointer, dataUrl, ease, el, esc, fetchJson, lerp, setDataBuild } from './util';
 import { type Climate, Precip, typical, type Weather, WEATHERS } from './weather';
 import type { World } from './world';
 import { makeUniforms, makeVoxelMaterial, type BuildUniforms, type Engine, type ZoneUniforms } from './voxelMaterial';
@@ -290,6 +290,7 @@ function keepInside() {
 async function boot() {
   let meta: Meta;
   [meta, climate] = await Promise.all([fetchJson<Meta>(dataUrl('meta.json')), fetchJson<Climate>(dataUrl('climate.json'))]);
+  setDataBuild(meta.build);
   views = meta.views;
   if (meta.chunks) {
     // the citywide map: streamed by distance, and seen from far enough to need a longer view than one district

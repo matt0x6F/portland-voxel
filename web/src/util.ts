@@ -30,7 +30,16 @@ export const fetchJson = <T>(url: string): Promise<T> => fetch(url).then((r) => 
 // where the map's data lives: data/ beside the page (dev, and any single-folder host), or a separate origin set at
 // build time (VITE_DATA_URL, e.g. the R2 bucket the deployed site reads its 1 GB of tiles from)
 const DATA = new URL((import.meta.env.VITE_DATA_URL as string | undefined)?.replace(/\/?$/, '/') ?? 'data/', location.href);
-export const dataUrl = (path: string) => new URL(path, DATA).href;
+// the build the data came from (meta.build: scripts/merge_chunks.py), on every file read after meta.json as ?v=. Tiles
+// are kept a day by Cloudflare's edge and the browser, and a rebuilt city numbers its palette afresh: an earlier
+// build's tile read with this build's palette drew roofs as glowing cars. A new build is new URLs, never a stale tile.
+let build = '';
+export const setDataBuild = (b: string | undefined) => { build = b ?? ''; };
+export const dataUrl = (path: string) => {
+  const u = new URL(path, DATA);
+  if (build) u.searchParams.set('v', build);
+  return u.href;
+};
 
 export function dataTexture(data: Uint8Array | Uint16Array, w: number, h: number, format: THREE.PixelFormat,
   type: THREE.TextureDataType = THREE.UnsignedByteType) {
