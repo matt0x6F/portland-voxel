@@ -1405,14 +1405,19 @@ deck_col = np.where((deck_col == 0) & (bridge_area > 0) & near_way, C["deck"], d
 deck = (deck_col > 0) & ~bmask & (nd_mean > 2)
 deck = ndimage.binary_closing(deck, iterations=2) & ~bmask  # no slits of sky between the carriageways
 deck_col = np.where(deck & (deck_col == 0), C["deck"], deck_col)
-# the deck's height: a profile along each bridge way -- the DSM (0.5 m) sampled across the way every metre, its 30th
-# percentile (the road surface, not the cars, railings or stays), samples dropped where a higher deck hides the way or
-# nothing stands above the river, then a 25 m running median and a 15 m mean. Every deck cell takes the height of the
-# nearest profile point of its own layer: one smooth level, so cars drive on it. (The cell-by-cell lowest return
-# picked up cells half over the water at the deck edges and broke the decks into steps metres apart.)
+# the deck's height: a profile along each bridge way -- the DSM (0.5 m) sampled across the way every metre, the low
+# end (10th percentile) of the samples standing clear of the ground (the road surface, not the cars, railings, stays
+# or a through truss's bracing), samples dropped where a higher deck hides the way or nothing stands above the river,
+# then a 25 m running median and a 15 m mean. Every deck cell takes the height of the nearest profile point of its own
+# layer: one smooth level, so cars drive on it. (The cell-by-cell lowest return picked up cells half over the water at
+# the deck edges and broke the decks into steps metres apart.) The 30th percentile of all the samples read the bracing
+# over the Broadway Bridge's bascule leaves, which hides 70-90 % of the lanes from above, as the deck: 5-9 m too high
+# for 82 m, a hump the running median kept (the leaves are four short ways). Samples at or under the ground (the river
+# through a lift span's grating, the street under a deck's edge) are no deck; where most are, the 30th percentile of
+# them all as before (a deck within a metre or two of the ground, an abutment)
 from scipy.spatial import cKDTree
 water_ = gcol == C["water"]
-prof = []  # per way: (x, y, h, layer) every metre
+raw_ = []  # per way: (points, height or None where hidden all along, the ground along it, layer)
 for line, hw, layer, _ in bridge_lines:
     n_ = max(2, int(line.length) + 1)
     P_ = np.array([line.interpolate(v_).coords[0] for v_ in np.linspace(0, line.length, n_)])
@@ -1422,14 +1427,64 @@ for line, hw, layer, _ in bridge_lines:
     a_, b_ = a_.ravel(), b_.ravel()
     X_ = P_[:, :1] + T_[:, :1] * a_ - T_[:, 1:] * b_
     Y_ = P_[:, 1:] + T_[:, 1:] * a_ + T_[:, :1] * b_
-    h_ = np.nanpercentile(dsm[np.clip((Y_ * 2).astype(int), 0, 2 * D - 1), np.clip((X_ * 2).astype(int), 0, 2 * W - 1)], 30, axis=1)
     pr_, pc_ = np.clip(P_[:, 1].astype(int), 0, D - 1), np.clip(P_[:, 0].astype(int), 0, W - 1)
     gd_ = dtm[pr_, pc_]
+    v_ = dsm[np.clip((Y_ * 2).astype(int), 0, 2 * D - 1), np.clip((X_ * 2).astype(int), 0, 2 * W - 1)]
+    h_ = np.nanpercentile(v_, 30, axis=1)
+    up_ = v_ > gd_[:, None] + 1.5
+    clear_ = up_.sum(1) >= 0.3 * v_.shape[1]
+    if clear_.any():
+        h_[clear_] = np.nanpercentile(np.where(up_[clear_], v_[clear_], np.nan), 10, axis=1)
     ok_ = np.isfinite(h_) & (deck_lay[pr_, pc_] <= layer + 1) & ((h_ > gd_ + 1.5) | (~water_[pr_, pc_] & (h_ > gd_ - 1.5)))
-    if ok_.sum() >= 2:
-        h_ = np.interp(np.arange(n_), np.nonzero(ok_)[0], h_[ok_])
-    else:  # hidden all along (a walkway slung under a higher deck): straight between its ends' ground
-        h_ = np.linspace(gd_[0], gd_[-1], n_)
+    raw_.append((P_, np.interp(np.arange(n_), np.nonzero(ok_)[0], h_[ok_]) if ok_.sum() >= 2 else None, gd_, layer))
+# a way hidden all along (a walkway slung under a higher deck, a lower deck's track) runs straight between the heights
+# at its ends: where it meets other bridge ways of its layer, theirs there; where it meets none, the ground. Runs of
+# hidden ways are solved together, straight along them between the first heights seen. OSM splits a bridge's ways at
+# its lift span: the Steel Bridge's lower-deck railway, hidden under the upper deck from the west bank to the lift
+# span, ran from the bank down to the river where it ended mid-stream, and stood as a slab sloping into the water
+node_ = {}  # (x, y, layer) at 0.1 m -> index
+end_ = []
+for P_, h_, gd_, layer in raw_:
+    end_.append(tuple(node_.setdefault((round(P_[e][0], 1), round(P_[e][1], 1), layer), len(node_)) for e in (0, -1)))
+nh_ = np.zeros(len(node_))  # the visible ways' heights at each node (summed), and how many
+nn_ = np.zeros(len(node_))
+deg_ = np.zeros(len(node_))
+ng_ = np.zeros(len(node_))  # the ground at each node
+for (P_, h_, gd_, layer), ends in zip(raw_, end_):
+    for e, k in zip((0, -1), ends):
+        deg_[k] += 1
+        ng_[k] = gd_[e]
+        if h_ is not None:
+            nh_[k] += h_[e]
+            nn_[k] += 1
+hid_ = [i for i, r in enumerate(raw_) if r[1] is None]
+if hid_:
+    known_ = (nn_ > 0) | (deg_ == 1)
+    kv_ = np.where(nn_ > 0, nh_ / np.maximum(nn_, 1), ng_)
+    unk_ = sorted({k for i in hid_ for k in end_[i] if not known_[k]})
+    ui_ = {k: j for j, k in enumerate(unk_)}
+    if unk_:
+        A_ = np.eye(len(unk_)) * 1e-6  # (tied to the ground, faintly: a loop of hidden ways with no height seen anywhere)
+        b_ = ng_[unk_] * 1e-6
+        for i in hid_:
+            k0, k1 = end_[i]
+            wgt = 1.0 / max(len(raw_[i][0]) - 1, 1)
+            for ka, kb in ((k0, k1), (k1, k0)):
+                if ka in ui_:
+                    A_[ui_[ka], ui_[ka]] += wgt
+                    if kb in ui_:
+                        A_[ui_[ka], ui_[kb]] -= wgt
+                    else:
+                        b_[ui_[ka]] += wgt * kv_[kb]
+        kv_[unk_] = np.linalg.solve(A_, b_)
+    for i in hid_:
+        P_, _, gd_, layer = raw_[i]
+        raw_[i] = (P_, np.linspace(kv_[end_[i][0]], kv_[end_[i][1]], len(P_)), gd_, layer)
+    note("bridge ways hidden all along:", len(hid_), "with", sum(1 for i in hid_ for k in end_[i] if not deg_[k] == 1),
+         "of their ends at another bridge way (its height there, not the ground)")
+prof = []  # per way: (x, y, h, layer) every metre
+for P_, h_, gd_, layer in raw_:
+    n_ = len(h_)
     for win in (61, 31, 15):  # the deck is the lowest surface: knock down what stands on it (a pylon's legs, cables)
         hs_ = ndimage.median_filter(h_, min(win, n_), mode="nearest")
         h_ = np.where(h_ > hs_ + 0.6, hs_, h_)
