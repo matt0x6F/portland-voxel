@@ -1526,6 +1526,16 @@ if prof:
     cell_, ch_, cw_ = np.concatenate(cr_) * W + np.concatenate(cc_), np.concatenate(ch_), np.concatenate(cw_)
     o_ = np.lexsort((ch_, cell_))
     cell_, ch_, cw_ = cell_[o_], ch_[o_], cw_[o_]
+    # a way's level that cannot clear the ground is no deck of its own. Its profile went wrong: hidden all along under a
+    # higher deck it ran straight between its ends' ground (the Steel Bridge's lower-deck railway), or its samples
+    # caught the ground beside the deck (a sidewalk mapped at the deck's edge, NE 12th over I-84). Taken as the cell's
+    # top deck it sank the cell to the ground, and the upper deck had a hole the width of the way. Such a cell takes
+    # the deck around it (within 4 m, below), or keeps its own sunk height and is no deck
+    sunk_ = np.round(ch_ - BASE) < g.ravel()[cell_] + 1
+    sunk_ &= (~sunk_).any()  # (every way at grade, a creek's footbridge: no deck around to take, nothing to change)
+    sunk_h = np.full(D * W, -np.inf, np.float32)
+    np.maximum.at(sunk_h, cell_[sunk_], ch_[sunk_])
+    cell_, ch_, cw_ = cell_[~sunk_], ch_[~sunk_], cw_[~sunk_]
     # the ways over a cell in levels: 4 m or more apart (the 2 m deck and headroom under it) one stands over the
     # other; nearer they are one deck at the highest's height (a ramp peeling off a carriageway)
     grp_ = np.cumsum(np.r_[True, (cell_[1:] != cell_[:-1]) | (np.diff(ch_) >= 4.0)]) - 1
@@ -1545,8 +1555,13 @@ if prof:
     deck_abs[tr_, tc_] = gh_[top_]
     deck_col[tr_, tc_] = np.where(deck_col[tr_, tc_] > 0, gcol_[top_], 0)
     # the deck between the ways (the bridge area, the slits closed between carriageways): its nearest way cell's
-    _, (ir_, ic_) = ndimage.distance_transform_edt(~covered, return_indices=True)
+    dc_, (ir_, ic_) = ndimage.distance_transform_edt(~covered, return_indices=True)
     deck_abs = np.where(covered, deck_abs, deck_abs[ir_, ic_])
+    sunk_h = sunk_h.reshape(D, W)
+    far_ = ~covered & np.isfinite(sunk_h) & (dc_ > 4)
+    deck_abs[far_] = sunk_h[far_]
+    note("bridge way cells whose level cannot clear the ground:", int(np.isfinite(sunk_h).sum()), "of them",
+         int((np.isfinite(sunk_h) & ~covered & ~far_).sum()), "given the deck around them")
     lr_, lc_ = np.divmod(gcell_[~top_], W)
     lower = (lr_, lc_, gh_[~top_], gcol_[~top_])
 zt_ = np.round(deck_abs - BASE).astype(np.int32)
