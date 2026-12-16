@@ -7,7 +7,9 @@ at the same fidelity as downtown, greenery included.
 - **Data:** DOGAMI/OLC Metro 2014 lidar (NOAA Entwine), Oregon's 2022 orthophoto (OSIP), OpenStreetMap, TriMet's GTFS.
 - **Build:** `sh scripts/build_city.sh` builds the city in 4 km chunks into one tile pyramid (hours; ~9 GB of RAM per
   chunk), places the street names (`scripts/streets.py`) and lays TriMet's timetable on the streets
-  (`scripts/transit.py`). The viewer streams it by distance (`web/src/lod.ts`).
+  (`scripts/transit.py`). The viewer streams it by distance (`web/src/lod.ts`). Incremental: each stage is stamped
+  with the code and inputs it was built from (`scripts/stamps.py`), so a change rebuilds only the stages and chunks it
+  touches; `DRY_RUN=1` prints the plan, `REBUILD=voxelize` forces a stage.
 - **Live:** Portland's clock: the sun, the lights and every MAX train, streetcar and bus where the timetable puts it.
 - **Deploy:** the app on a Cloudflare Worker, the ~1.1 GB of tiles in R2 (`scripts/deploy_site.sh`).
 
